@@ -58,6 +58,15 @@ contain both orientations.
    start region, `X` from the exit region, then enemies `E`
    (2 to 5, up to 7 on the largest grids) and health `H`
    (1 to 3) from the remaining floor of both regions.
+5. Dressing (Phase C): the last draws of the attempt sprinkle
+   the combat pickups on leftover open floor: ammo `A` modestly
+   (1 to 2 boxes) and armor `R` rarely (a single suit in one
+   level out of four). The draws come after every placement
+   above, so the geometry, palette and `S`/`K`/`X`/`E`/`H`
+   placement of a level are exactly what the pre-Phase-C
+   generator produced for the same seed; only `.` cells become
+   `A` or `R`. Both count as open floor for the verifier gate,
+   so the construction guarantee is untouched.
 
 Sizes: W and H are drawn per level from [10,16], or fixed with
 `--size WxH`.
@@ -171,6 +180,45 @@ stand for the shipped batch. Sample hashes:
   `022beddfc8d16c73b49a1c1982428d7c352336584dba7f104f5914523a3e8d42`
 - `gen_s1337_i003_16x16.txt`:
   `2a36d47bfb3d35a0b4316bc6b3ae68088628de54c09cfa9f6b2945ded89259ec`
+
+## Results (2026-12-04, Phase C build)
+
+The Phase C generator adds the `A`/`R` dressing step above;
+everything else in the pipeline is unchanged.
+
+**Deliverable batch** (in `levels/`, regenerated): seed 1337,
+24 requested, 24 produced, 24 attempts, **0 discards**. Same
+size distribution as the Phase A batch (sizes are drawn before
+placement and did not move). The batch carries 37 `A` cells
+and 7 `R` cells across its 24 levels. External `doom_verify`
+over the batch: **24 PASS, 0 FAIL**. An ASan/UBSan build of
+the generator produced a byte-identical batch.
+
+**Stress batch**: seed 777, 200 levels, 200 attempts,
+0 discards. External `doom_verify`: **200 PASS, 0 FAIL**.
+
+**Backward compatibility**: stripping `A` and `R` back to `.`
+in the new batch's grids reproduces the Phase A batch byte
+for byte, all 24 files: the dressing step changed no geometry,
+no palette, and no earlier placement. The pre-Phase-C batch
+files themselves still verify identically under the updated
+verifier (24 PASS, 0 FAIL, the same verdicts as before `A`
+and `R` existed).
+
+Sample hashes (Phase C batch):
+
+- `gen_s1337_i000_11x16.txt`:
+  `2ed89ea008dbc9197d9467cc3173440619965f9d829e0dfd0678ffc080366e5c`
+- `gen_s1337_i002_16x14.txt`:
+  `62ee327ac982713e198665c7629427038db828981659cd9f8cb21a25f0dcb617`
+- `gen_s1337_i003_16x16.txt`:
+  `17c52c62b6528976734d6262e059dbfb0df2e78ca7c308434916f0fe6e08af26`
+
+The six frames under Playability proof were re-rendered from
+the Phase C batch (same scripts, same bearings) and came out
+byte-identical to the Phase A frames: no `A` or `R` cell falls
+inside any of the six scripted views. The frame hashes below
+therefore stand unchanged.
 
 ## Playability proof (frames/)
 

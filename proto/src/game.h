@@ -14,11 +14,26 @@
  *     medikit restores 25, up to 100, and is consumed, but
  *     only when it would actually heal: at full health the
  *     player walks past and leaves it (the classic rule).
- *   - An enemy is a static sprite, but contact (centers within
- *     0.5 cells) deals 10 damage, with a per-enemy cooldown of
- *     60 ticks between hits from the same enemy.
- *   - Death (health reaches 0) restores health to 100, resets
- *     the current level to its pristine state, and counts.
+ *     Ammo boxes and armor follow the same classic rule
+ *     against their own caps.
+ *   - Combat (Phase C). The player carries a hitscan pistol:
+ *     game_fire() resolves one shot instantly along the
+ *     facing, 10 damage, 15 ticks between shots, 1 ammo per
+ *     shot from a pool that starts at 50 (cap 200). An ammo
+ *     box restores 20. Armor (cap 100, a suit restores 50)
+ *     absorbs half of every contact hit, rounding down, and
+ *     depletes by what it absorbed.
+ *   - Enemies have 30 health. An enemy with line of sight to
+ *     the player (grid DDA, at most 8 cells) steps one cell
+ *     toward the player along a BFS path every 30 ticks; with
+ *     no line of sight, or no path, it holds position. Contact
+ *     (centers within 0.5 cells) deals 10 damage, with a
+ *     per-enemy cooldown of 60 ticks between hits from the
+ *     same enemy. A shot enemy at 0 health dies and is
+ *     removed.
+ *   - Death (health reaches 0) restores health to 100, clears
+ *     armor (ammo is kept), resets the current level to its
+ *     pristine state, and counts.
  *   - Stepping onto the exit completes the level. In chain
  *     mode the game generates the next level from the next
  *     generator index (genlib, the same stream discipline as
@@ -40,10 +55,16 @@ enum {
     EV_KEY,             /* key picked up */
     EV_DOOR_OPEN,       /* a, b: door cell x, y */
     EV_HEAL,            /* a: health after the heal */
-    EV_DAMAGE,          /* a: health after the damage */
+    EV_DAMAGE,          /* a: health after the damage, b: armor after */
     EV_DEATH,           /* a: death count */
     EV_LEVEL_COMPLETE,  /* a: level number completed */
-    EV_GEN_SKIP         /* a: generator index skipped, b: verdict */
+    EV_GEN_SKIP,        /* a: generator index skipped, b: verdict */
+    EV_SHOT,            /* a: ammo after the shot */
+    EV_DRYFIRE,         /* fired with no ammo: nothing happened */
+    EV_ENEMY_HIT,       /* a: enemy index, b: enemy health after */
+    EV_ENEMY_DOWN,      /* a: enemy index */
+    EV_AMMO_PICKUP,     /* a: ammo after */
+    EV_ARMOR_PICKUP     /* a: armor after */
 };
 
 typedef void (*game_event_fn)(void *ctx, int ev, int a, int b);
@@ -55,11 +76,28 @@ typedef void (*game_event_fn)(void *ctx, int ev, int a, int b);
 #define GAME_ENEMY_COOLDOWN 60 /* ticks: one hit per second per enemy */
 #define GAME_TOUCH_RADIUS 0.5  /* cells, center to center */
 
+/* Combat (Phase C). All fixed numbers, all in ticks or cells:
+   no randomness anywhere in resolution. */
+#define GAME_START_AMMO 50
+#define GAME_MAX_AMMO 200
+#define GAME_AMMO_PICKUP 20     /* one ammo box */
+#define GAME_MAX_ARMOR 100
+#define GAME_ARMOR_PICKUP 50    /* one armor suit */
+#define GAME_WEAPON_DAMAGE 10   /* one pistol hit */
+#define GAME_WEAPON_COOLDOWN 15 /* ticks between shots */
+#define GAME_ENEMY_HEALTH 30    /* three pistol hits */
+#define GAME_ENEMY_STEP_TICKS 30 /* one cell per 30 ticks, with LOS */
+#define GAME_ENEMY_LOS_RANGE 8.0 /* cells, center to center */
+#define GAME_SHOT_RADIUS 0.5    /* ray to enemy center, cells */
+
 typedef struct {
     level lv;       /* mutable working copy */
     level pristine; /* untouched copy, the death reset source */
     player_t pl;
     int health;
+    int armor;
+    int ammo;
+    int weapon_cooldown; /* ticks until the pistol may fire again */
     int deaths;
     int has_key;
     int level_no;   /* 1-based count of levels started */
@@ -67,6 +105,12 @@ typedef struct {
     int chain;      /* 1: endless generated levels */
     uint64_t seed;  /* chain mode: generator seed */
     int gen_index;  /* chain mode: next generator index to try */
+    /* Generation lookahead (chain mode): the next level is
+       produced and verified the moment the current one starts,
+       so the exit transition never waits on the generator. */
+    level next_lv;  /* the pre-generated next level */
+    int next_gen;   /* generator index that produced next_lv */
+    int has_next;   /* next_lv holds a verified level */
     game_event_fn cb;
     void *cb_ctx;
 } game_t;
@@ -84,5 +128,13 @@ void game_free(game_t *g);
    cells per second. Movement uses the engine's radius and
    axis-separated collision, plus the door opening hook. */
 void game_tick(game_t *g, double vx, double vy);
+
+/* Fire the pistol once, resolved instantly along the facing.
+   Front ends call this between ticks (a held trigger simply
+   calls it every frame; the cooldown inside gates the rate).
+   A call during the cooldown is ignored entirely. With no
+   ammo, the call reports EV_DRYFIRE and starts the cooldown,
+   so a held trigger clicks at the firing rate, not per tick. */
+void game_fire(game_t *g);
 
 #endif

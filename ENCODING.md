@@ -27,6 +27,8 @@ change; 10 x 10 is the current contract.
 | `D` | locked door: impassable until the key is reached, passable after |
 | `E` | enemy (optional; counts as passable floor for solvability) |
 | `H` | health (optional; counts as passable floor for solvability) |
+| `A` | ammo box (optional; counts as passable floor for solvability) |
+| `R` | armor (optional; counts as passable floor for solvability) |
 
 ## Solvability semantics
 
@@ -34,8 +36,10 @@ Deliberately simple and Doom-like:
 
 - Movement is 4-way (up, down, left, right).
 - One key type opens every locked door.
-- Enemies and health do not block completion: a level is completable
-  with enemies alive and health uncollected.
+- Enemies, health, ammo and armor do not block completion: a level
+  is completable with enemies alive and pickups uncollected. In the
+  game, `A` restores pistol ammo and `R` grants armor; both are
+  dressings as far as solvability is concerned, exactly like `H`.
 - A level is solvable when (a) some key is reachable from `S` without
   crossing a `D`, and (b) the exit is reachable from `S` once doors
   count as passable. This is exactly what `doom_verify.c` checks, in

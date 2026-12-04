@@ -20,7 +20,9 @@ typedef struct {
     doom_pic enemy;  /* sprite named by the level @enemy prefix, A1 frame */
     doom_pic key;    /* BKEYA0 */
     doom_pic health; /* MEDIA0 */
-    int has_enemy, has_key, has_health;
+    doom_pic ammo;   /* AMMOA0 */
+    doom_pic armor;  /* ARM1A0 */
+    int has_enemy, has_key, has_health, has_ammo, has_armor;
     unsigned char ceil_rgb[3];
     unsigned char floor_rgb[3];
 } scene_t;

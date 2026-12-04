@@ -17,15 +17,22 @@
 
    Defaults when a line is absent: STARTAN3, BIGDOOR2, TROO.
    The grid itself is unchanged: # wall, . floor, S start, X exit,
-   K key, D locked door, E enemy, H health. The game layer adds
-   one runtime-only cell: d, an opened door (never in files the
-   generator emits; level files containing it load fine). */
+   K key, D locked door, E enemy, H health, A ammo box, R armor.
+   The game layer adds one runtime-only cell: d, an opened door
+   (never in files the generator emits; level files containing
+   it load fine). A and R are dressings like H: the verifier
+   counts them as passable floor, and the game layer turns them
+   into pickups (ammo and armor). */
 
 typedef struct {
     double x, y; /* cell center coordinates */
-    char kind;   /* 'E', 'K' or 'H' */
-    int taken;   /* game layer: pickup consumed (K, H) */
+    char kind;   /* 'E', 'K', 'H', 'A' or 'R' */
+    int taken;   /* game layer: pickup consumed (K, H, A, R) or
+                    enemy dead (E) */
     int cooldown;/* game layer: ticks until an enemy may hit again */
+    int health;  /* game layer: enemy hit points (E only) */
+    int step_timer; /* game layer: ticks until an enemy's next
+                       step (E only) */
 } entity;
 
 typedef struct {

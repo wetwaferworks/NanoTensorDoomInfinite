@@ -40,7 +40,9 @@ tested, and code reviewed:
   ASCII first-person view, byte-identical across runs.
 - The **textured prototype** walks the same levels in real
   Freedoom textures and sprites, with movement and collision,
-  in headless (scripted) and SDL2 (interactive) front ends.
+  in headless (scripted), Win32 and X11 (interactive) front
+  ends. No third-party libraries anywhere: the interactive
+  windows are our own platform layer on OS-native APIs only.
 - The **gameplay loop is complete and endless** (Phase A,
   December 4, 2026): key pickup, doors that open with the key,
   medikits and health, enemy contact damage with fixed
@@ -49,6 +51,19 @@ tested, and code reviewed:
   played. A headless solve mode drives the real engine through
   whole level chains and logs every event; a 10-level chain
   completed with logs byte-identical across runs. Details in
+  `proto/PROTO.md`.
+- **Combat and the platform layer landed** (Phase C, December
+  4, 2026): a hitscan pistol (10 damage, 15-tick cooldown,
+  ammo from a pool of 50), enemies with 30 health that hunt by
+  line of sight and BFS pathing on fixed ticks, ammo boxes and
+  armor that absorbs half of every hit, two new dressing cells
+  (`A` and `R`) the generator sprinkles and every verifier
+  counts as floor, and generation lookahead (the next level is
+  produced and verified when the current one starts). A
+  dedicated combat test proves the numbers in the engine,
+  tick by tick. The SDL2 front end is gone, replaced by native
+  Win32 and X11 front ends, and a ready-to-play Windows exe
+  ships in `play/`: double-click and play. Details in
   `proto/PROTO.md`.
 - A **demo capture mode** films the solver playing whole
   levels in the real engine; the GIF at the top of this README
@@ -106,11 +121,15 @@ pure C.
   PNG) of both fixture levels.
 - `proto/`: the textured playable prototype: WAD reader,
   texture-mapped DDA raycaster, billboard sprites, movement
-  and collision, the gameplay loop (key, door, health, damage,
-  death, endless chaining), headless and SDL2 front ends, the
-  Freedoom 0.13.0 assets, palette-headed levels, movement
-  scripts, verification frames, and full documentation
-  (`PROTO.md`).
+  and collision, the gameplay loop (key, door, health, combat,
+  death, endless chaining), headless, Win32 and X11 front
+  ends, the Freedoom 0.13.0 assets, palette-headed levels,
+  movement scripts, verification frames, and full
+  documentation (`PROTO.md`).
+- `play/`: the ready-to-play Windows build: `DoomInfinite.exe`
+  (pure C, Win32 API only, no DLLs to install), the Freedoom
+  WAD, the license, and a one-page how-to. Unzip anywhere and
+  double-click the exe.
 - `prompt1.txt`, `prompt2.txt`: the two zero-shot probe prompts,
   verbatim.
 - `run_probe.sh`: the probe driver. It runs the two samples
@@ -146,92 +165,101 @@ cc -O2 -std=gnu11 -o doom_gen doom_gen.c genlib.c
 ```
 
 Play one, in textures (Linux; see `docs/ENGINE.md` section 11
-for the full getting-started guide, including Windows):
+for the full getting-started guide, including Windows). On
+Windows, skip the build entirely: double-click
+`play/DoomInfinite.exe`.
 
 ```
 cd proto
 make
 ./headless assets/freedoom2.wad levels/level1.txt levels/walk1.txt frames
-sudo apt install libsdl2-dev   # for the interactive build
-make doom_sdl
-./doom_sdl assets/freedoom2.wad levels/level1.txt
-./doom_sdl assets/freedoom2.wad --seed 1337   # endless generated levels
+make doom_x11
+./doom_x11 assets/freedoom2.wad levels/level1.txt
+./doom_x11 assets/freedoom2.wad --seed 1337   # endless generated levels
 ```
 
 ## Play it tonight
 
-Exact steps, from clone to walking. The only dependency is
-SDL2 for the interactive window; everything else, including
-the Freedoom assets, is in the repository.
+No installs, no packages, no dependencies: the game ships as
+a ready Windows exe, and the source builds with any C
+compiler.
 
-### Windows (MSYS2)
+### Windows: just play
 
-1. Install MSYS2 from https://www.msys2.org and open the
-   "MSYS2 MinGW 64-bit" shell.
-2. Install the toolchain and SDL2:
+1. Take the `play/` folder from this repository (or the
+   `DoomInfinite-play.zip`).
+2. Double-click `DoomInfinite.exe`. It finds `freedoom2.wad`
+   next to the exe and starts endless mode at seed 1337. A
+   console window stays open behind the game showing the
+   event log; close either window to quit.
 
-   ```
-   pacman -Syu
-   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-pkg-config git make
-   ```
+The exe is a single self-contained file built from the pure C
+source in this repository: Win32 API only, importing nothing
+but KERNEL32, USER32, GDI32 and the system C runtime, all part
+of Windows itself. There is no DLL to copy and nothing to
+install.
 
-3. Clone and build (from the `proto` directory; the game also
-   links the generator library in `gen`, so build from the
-   repository root layout as cloned):
+### Windows: build from source (optional)
 
-   ```
-   git clone https://github.com/wetwaferworks/NanoTensorDoomInfinite.git
-   cd NanoTensorDoomInfinite/proto
-   make doom_sdl
-   ```
+Any MinGW gcc does it; no libraries beyond the operating
+system's. In an MSYS2 MinGW 64-bit shell (or any MinGW
+environment):
 
-   The Makefile finds SDL2 through pkg-config. If you prefer
-   to compile by hand:
+```
+git clone https://github.com/wetwaferworks/NanoTensorDoomInfinite.git
+cd NanoTensorDoomInfinite/proto
+make doom_win.exe
+```
 
-   ```
-   gcc -O2 -std=gnu11 -I..\gen -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lmingw32 -lSDL2main -lSDL2 -lm
-   ```
+Or by hand (the game also links the generator library in
+`gen`, so build from the repository layout as cloned):
 
-   Either way, put `SDL2.dll` (from
-   `C:\msys64\mingw64\bin\SDL2.dll`) next to `doom_sdl.exe`.
+```
+gcc -O2 -std=gnu11 -I..\gen -o doom_win.exe src\win32_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\hud.c ..\gen\genlib.c -lgdi32 -luser32 -lm
+```
 
-4. Play, endless mode:
+Play, endless mode:
 
-   ```
-   doom_sdl.exe assets\freedoom2.wad --seed 1337
-   ```
+```
+doom_win.exe assets\freedoom2.wad --seed 1337
+```
 
-   Or one hand-made level, repeating:
-   `doom_sdl.exe assets\freedoom2.wad levels\level1.txt`
+Or one hand-made level, repeating:
+`doom_win.exe assets\freedoom2.wad levels\level1.txt`
 
 ### Linux
 
-1. Install a C compiler and SDL2 development files, e.g. on
-   Debian or Ubuntu: `sudo apt install build-essential libsdl2-dev git`
+1. You need a C compiler and the Xlib headers that ship with
+   the OS (on Debian or Ubuntu, `libx11-dev`, usually already
+   present with a desktop toolchain). Nothing else.
 2. Clone and build:
 
    ```
    git clone https://github.com/wetwaferworks/NanoTensorDoomInfinite.git
    cd NanoTensorDoomInfinite/proto
-   make doom_sdl
+   make doom_x11
    ```
 
 3. Play, endless mode:
 
    ```
-   ./doom_sdl assets/freedoom2.wad --seed 1337
+   ./doom_x11 assets/freedoom2.wad --seed 1337
    ```
 
 ### How to play
 
 Walk with W/S, strafe with A/D, turn with the Left/Right
-arrows or Q/E, hold Shift to run, Esc quits. Get the blue
-keycard, push into the locked door to open it, mind the
-enemies (standing against one costs 10 health a second), grab
-medikits when you are hurt, and step onto the exit for the
-next level. Health, key, level number, and deaths are on the
-HUD at the top left. Pick any seed you like; the same seed
-always deals the same levels, in the same order.
+arrows or Q/E, fire the pistol with Space or F, hold Shift to
+run, Esc quits. Get the blue keycard, push into the locked
+door to open it, and step onto the exit for the next level.
+Enemies hunt you now: if one can see you it comes for you, one
+cell every half second, and standing against one costs 10
+health a second. Shoot back: three pistol hits drop one. Grab
+medikits when you are hurt, ammo boxes before you run dry,
+and green armor when you find it (it absorbs half of every
+hit). Health, ammo, armor, key, level number, and deaths are
+on the HUD bar at the bottom. Pick any seed you like; the
+same seed always deals the same levels, in the same order.
 
 ## Findings so far
 

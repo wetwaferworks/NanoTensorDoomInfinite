@@ -269,7 +269,7 @@ static int gen_attempt(gen_rng_t *r, char *g, int W, int H)
     int ax0, ax1, bx0, bx1;     /* region A / B column ranges */
     int cellsA[GEN_MAXCELLS], cellsB[GEN_MAXCELLS], rest[GEN_MAXCELLS];
     int nA = 0, nB = 0, nR = 0;
-    int targetA, targetB, ne, nh;
+    int targetA, targetB, ne, nh, na, nr;
 
     for (i = 0; i < W * H; i++) g[i] = '#';
     for (y = 1; y < H - 1; y++)
@@ -321,6 +321,19 @@ static int gen_attempt(gen_rng_t *r, char *g, int W, int H)
     if (nh > nR - ne) nh = nR - ne;
     for (i = 0; i < ne; i++) g[rest[i]] = 'E';
     for (i = 0; i < nh; i++) g[rest[ne + i]] = 'H';
+
+    /* Phase C dressings, drawn after E and H so the placement
+     * of everything above is untouched: ammo is modest (one or
+     * two boxes), armor is rare (one level in four gets a
+     * single suit). Both land on leftover open floor and count
+     * as floor for every verifier, so the construction
+     * guarantee is unaffected. */
+    na = 1 + (int)gen_rand_below(r, 2);                 /* 1..2 ammo */
+    nr = gen_rand_below(r, 4) == 0 ? 1 : 0;             /* armor: 1 in 4 */
+    if (na > nR - ne - nh) na = nR - ne - nh;
+    if (nr > nR - ne - nh - na) nr = nR - ne - nh - na;
+    for (i = 0; i < na; i++) g[rest[ne + nh + i]] = 'A';
+    for (i = 0; i < nr; i++) g[rest[ne + nh + na + i]] = 'R';
 
     return gen_verify_grid(g, W, H, 1);
 }

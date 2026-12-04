@@ -1,23 +1,30 @@
 # NanoTensor Doom: Infinite, playable textured prototype.
-# Pure C (libc + libm only for wadtool and headless; SDL2 for doom_sdl).
+# Pure C. No third-party libraries anywhere: wadtool and
+# headless need only libc and libm; the interactive front ends
+# use OS-native APIs only (Win32 on Windows, Xlib on Linux).
 
 CC      ?= cc
 CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra
 LDLIBS   = -lm
 
 CORE = src/wad.c src/level.c src/engine.c src/game.c src/img.c src/pngw.c ../gen/genlib.c
+FRONT = src/wad.c src/level.c src/engine.c src/game.c src/img.c src/hud.c ../gen/genlib.c
 GENINC = -I../gen
 
-SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
-SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
-ifeq ($(SDL_CFLAGS),)
-ifneq ($(wildcard /usr/include/SDL2/SDL.h),)
-SDL_CFLAGS = -I/usr/include/SDL2
-SDL_LIBS = -lSDL2
-endif
+# X11 front end, when the OS-shipped Xlib headers are present.
+X11_LIBS :=
+ifneq ($(wildcard /usr/include/X11/Xlib.h),)
+X11_LIBS = -lX11
 endif
 
-all: wadtool headless doom_sdl
+# MinGW cross compiler for the Windows build (win32 thread
+# model flavor, per the project's toolchain notes): looked up
+# on PATH first, then in the bench toolroot.
+MINGW := $(shell for d in "" "$$HOME/winetest/toolroot/usr/bin/"; do \
+	if [ -x "$${d}x86_64-w64-mingw32-gcc-win32" ]; then \
+		echo "$${d}x86_64-w64-mingw32-gcc-win32"; break; fi; done)
+
+all: wadtool headless doom_x11 doom_win.exe
 
 wadtool: src/wadtool.c src/wad.c src/img.c src/pngw.c
 	$(CC) $(CFLAGS) -o $@ src/wadtool.c src/wad.c src/img.c src/pngw.c $(LDLIBS)
@@ -25,12 +32,22 @@ wadtool: src/wadtool.c src/wad.c src/img.c src/pngw.c
 headless: src/headless.c $(CORE)
 	$(CC) $(CFLAGS) $(GENINC) -o $@ src/headless.c $(CORE) $(LDLIBS)
 
-doom_sdl: src/sdl_main.c $(CORE) src/pngw.c
-ifeq ($(SDL_LIBS),)
-	@echo "SDL2 development files not found: skipping doom_sdl."
-	@echo "Install libsdl2-dev (Linux) or the SDL2 mingw SDK (Windows) to build it."
+doom_x11: src/x11_main.c $(FRONT)
+ifeq ($(X11_LIBS),)
+	@echo "X11 headers not found: skipping doom_x11."
 else
-	$(CC) $(CFLAGS) $(GENINC) $(SDL_CFLAGS) -o $@ src/sdl_main.c src/wad.c src/level.c src/engine.c src/game.c src/img.c src/pngw.c ../gen/genlib.c $(SDL_LIBS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(GENINC) -o $@ src/x11_main.c $(FRONT) $(X11_LIBS) $(LDLIBS)
+endif
+
+# The Windows exe: Win32 API only (kernel32, user32, gdi32),
+# libgcc linked statically so the exe carries no runtime DLL
+# of its own and imports only operating system DLLs.
+doom_win.exe: src/win32_main.c $(FRONT)
+ifeq ($(MINGW),)
+	@echo "MinGW cross compiler not found: skipping doom_win.exe."
+	@echo "Any MinGW gcc targeting Windows can build src/win32_main.c directly."
+else
+	$(MINGW) -O2 -std=gnu11 -Wall -Wextra $(GENINC) -o $@ src/win32_main.c $(FRONT) -lgdi32 -luser32 -static-libgcc $(LDLIBS)
 endif
 
 frames: headless
@@ -39,6 +56,6 @@ frames: headless
 	./headless assets/freedoom2.wad levels/level2.txt levels/walk2.txt frames
 
 clean:
-	rm -f wadtool headless doom_sdl
+	rm -f wadtool headless doom_x11 doom_win.exe
 
 .PHONY: all frames clean

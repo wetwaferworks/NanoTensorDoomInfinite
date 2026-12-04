@@ -57,6 +57,8 @@ int scene_build(const wadfile *wad, const level *lv, scene_t *sc)
         fprintf(stderr, "scene: enemy sprite %s not in WAD\n", sprname);
     sc->has_key = wad_decode_picture(wad, "BKEYA0", &sc->key) == 0;
     sc->has_health = wad_decode_picture(wad, "MEDIA0", &sc->health) == 0;
+    sc->has_ammo = wad_decode_picture(wad, "AMMOA0", &sc->ammo) == 0;
+    sc->has_armor = wad_decode_picture(wad, "ARM1A0", &sc->armor) == 0;
 
     if (flat_color(wad, floor_names, sc->floor_rgb) != 0) {
         sc->floor_rgb[0] = 76; sc->floor_rgb[1] = 64; sc->floor_rgb[2] = 52;
@@ -74,6 +76,8 @@ void scene_free(scene_t *sc)
     doom_pic_free(&sc->enemy);
     doom_pic_free(&sc->key);
     doom_pic_free(&sc->health);
+    doom_pic_free(&sc->ammo);
+    doom_pic_free(&sc->armor);
 }
 
 /* ------------------------------------------------------------------ */
@@ -147,7 +151,17 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
                   const player_t *pl, image *fb, double fov_deg)
 {
     const int W = fb->w, H = fb->h;
-    double dirx = cos(pl->angle), diry = sin(pl->angle);
+    /* Work on a clamped copy of the camera. A script file can
+       put the camera at positions no game can reach (the
+       scripted front end takes pos verbatim), and the DDA's
+       int casts and cell steps overflow there. Any position a
+       game can produce sits far inside this range, so real
+       renders are bit-for-bit unaffected. */
+    player_t plv = *pl;
+    if (!(plv.x >= -512.0 && plv.x <= 512.0)) plv.x = 0.5;
+    if (!(plv.y >= -512.0 && plv.y <= 512.0)) plv.y = 0.5;
+    if (!(plv.angle >= -1e6 && plv.angle <= 1e6)) plv.angle = 0.0;
+    double dirx = cos(plv.angle), diry = sin(plv.angle);
     double t = tan(fov_deg * 0.5 * M_PI / 180.0);
     double planex = -diry * t, planey = dirx * t;
     double *zbuf;
@@ -180,7 +194,7 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
         double camx = 2.0 * x / (double)W - 1.0;
         double rdx = dirx + planex * camx;
         double rdy = diry + planey * camx;
-        int mapx = (int)pl->x, mapy = (int)pl->y;
+        int mapx = (int)plv.x, mapy = (int)plv.y;
         double ddx = rdx == 0 ? 1e30 : fabs(1.0 / rdx);
         double ddy = rdy == 0 ? 1e30 : fabs(1.0 / rdy);
         int stepx, stepy, side = 0, hit = 0, guard = 0;
@@ -192,10 +206,10 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
         int lineh, y0, y1, levelshade;
         double wallx, step, texpos;
 
-        if (rdx < 0) { stepx = -1; sdx = (pl->x - mapx) * ddx; }
-        else         { stepx = 1;  sdx = (mapx + 1.0 - pl->x) * ddx; }
-        if (rdy < 0) { stepy = -1; sdy = (pl->y - mapy) * ddy; }
-        else         { stepy = 1;  sdy = (mapy + 1.0 - pl->y) * ddy; }
+        if (rdx < 0) { stepx = -1; sdx = (plv.x - mapx) * ddx; }
+        else         { stepx = 1;  sdx = (mapx + 1.0 - plv.x) * ddx; }
+        if (rdy < 0) { stepy = -1; sdy = (plv.y - mapy) * ddy; }
+        else         { stepy = 1;  sdy = (mapy + 1.0 - plv.y) * ddy; }
 
         /* level_at returns '#' out of bounds, so the walk always
            terminates; the guard is a belt-and-braces cap so no
@@ -222,7 +236,7 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
         y0 = H / 2 - lineh / 2;
         y1 = H / 2 + lineh / 2;
 
-        wallx = side == 0 ? pl->y + perp * rdy : pl->x + perp * rdx;
+        wallx = side == 0 ? plv.y + perp * rdy : plv.x + perp * rdx;
         wallx -= floor(wallx);
         {
             int texx = (int)(wallx * tex->w);
@@ -267,8 +281,8 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             if (dlineh > 0) {
                 int dy0 = H / 2 - dlineh / 2;
                 int band = dlineh / 4;
-                double dwallx = doorside == 0 ? pl->y + dperp * rdy
-                                              : pl->x + dperp * rdx;
+                double dwallx = doorside == 0 ? plv.y + dperp * rdy
+                                              : plv.x + dperp * rdx;
                 int dtexx, dshade, dys, dye;
                 double dstep, dtexpos;
                 dwallx -= floor(dwallx);
@@ -305,8 +319,8 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             for (i = 0; i < lv->nents; i++) {
                 double dx, dy;
                 if (lv->ents[i].taken) continue; /* consumed pickup */
-                dx = lv->ents[i].x - pl->x;
-                dy = lv->ents[i].y - pl->y;
+                dx = lv->ents[i].x - plv.x;
+                dy = lv->ents[i].y - plv.y;
                 jobs[n].ent = &lv->ents[i];
                 jobs[n].dist2 = dx * dx + dy * dy;
                 n++;
@@ -316,7 +330,7 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             for (i = 0; i < n; i++) {
                 const entity *e = jobs[i].ent;
                 const doom_pic *pic = NULL;
-                double relx = e->x - pl->x, rely = e->y - pl->y;
+                double relx = e->x - plv.x, rely = e->y - plv.y;
                 double trx = invdet * (diry * relx - dirx * rely);
                 double depth = invdet * (-planey * relx + planex * rely);
                 int screenx, sprh, sprw, x0, x1, yy0, yy1, stripe;
@@ -324,6 +338,8 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
                 if (e->kind == 'E' && sc->has_enemy) pic = &sc->enemy;
                 else if (e->kind == 'K' && sc->has_key) pic = &sc->key;
                 else if (e->kind == 'H' && sc->has_health) pic = &sc->health;
+                else if (e->kind == 'A' && sc->has_ammo) pic = &sc->ammo;
+                else if (e->kind == 'R' && sc->has_armor) pic = &sc->armor;
                 if (!pic || depth <= 0.1) continue;
 
                 screenx = (int)((W / 2.0) * (1.0 + trx / depth));

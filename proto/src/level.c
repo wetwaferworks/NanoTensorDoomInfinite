@@ -17,7 +17,8 @@ static void set_name(char dst[9], const char *src)
 static int is_grid_char(char c)
 {
     return c == '#' || c == '.' || c == 'S' || c == 'X' || c == 'K' ||
-           c == 'D' || c == 'd' || c == 'E' || c == 'H';
+           c == 'D' || c == 'd' || c == 'E' || c == 'H' || c == 'A' ||
+           c == 'R';
 }
 
 /* Parse an array of text lines into a level. The line strings
@@ -100,7 +101,8 @@ static int level_parse(char **lines, int nlines, level *lv)
                 lv->startx = x + 0.5;
                 lv->starty = y + 0.5;
             }
-            if (c == 'E' || c == 'K' || c == 'H') {
+            if (c == 'E' || c == 'K' || c == 'H' || c == 'A' ||
+                c == 'R') {
                 entity *grown = (entity *)realloc(
                     lv->ents, sizeof(entity) * (size_t)(lv->nents + 1));
                 if (!grown) { level_free(lv); free(rows); return -1; }
@@ -110,6 +112,8 @@ static int level_parse(char **lines, int nlines, level *lv)
                 lv->ents[lv->nents].kind = c;
                 lv->ents[lv->nents].taken = 0;
                 lv->ents[lv->nents].cooldown = 0;
+                lv->ents[lv->nents].health = 0;
+                lv->ents[lv->nents].step_timer = 0;
                 lv->nents++;
             }
         }

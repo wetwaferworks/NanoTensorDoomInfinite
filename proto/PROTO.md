@@ -8,11 +8,13 @@ texture library the level selects from by name, and walls, doors and
 sprites constructed the classic way. Creative control inside that
 shape was delegated to the implementer.
 
-Everything runtime is pure C. The only external dependency anywhere
-is SDL2, and only for the interactive front end. The headless tools
-need nothing but libc and libm: even the PNG encoder is hand rolled
-(stored-block zlib streams), so the headless build has zero library
-dependencies beyond the C runtime.
+Everything runtime is pure C, and as of Phase C there are no
+third-party libraries anywhere in the project: the SDL2 front end
+was removed at JD's direction (Dec 4, 2026) and replaced with our
+own platform layer on OS-native APIs only (Win32 on Windows, Xlib
+on Linux). The headless tools need nothing but libc and libm: even
+the PNG encoder is hand rolled (stored-block zlib streams), so the
+headless build has zero library dependencies beyond the C runtime.
 
 ## What was built
 
@@ -22,8 +24,10 @@ dependencies beyond the C runtime.
 | `src/level.c`, `src/level.h` | Grid level loader (file and in-memory) with the optional `@wall` / `@door` / `@enemy` palette header |
 | `src/engine.c`, `src/engine.h` | Scene build, DDA texture-mapped raycaster with COLORMAP distance shading, billboard sprites with per-column depth occlusion, player movement with circle collision |
 | `src/game.c`, `src/game.h` | The gameplay loop: fixed-step ticks, key and door logic, pickups, contact damage with per-enemy cooldowns, death and reset, exit handling, and endless level chaining through genlib |
-| `src/headless.c` | Three front ends in one: scripted frames, `--solve` (BFS-driven end-to-end play of generated level chains), `--looptest` (damage, heal, death and solve proof on a fixture) |
-| `src/sdl_main.c` | Interactive front end: SDL2 window, keyboard walking, fixed-step accumulator, framebuffer HUD (health, key, level, deaths) |
+| `src/headless.c` | Test and capture front ends in one: scripted frames, `--solve` (BFS-driven end-to-end play of generated level chains), `--looptest` (damage, heal, death and solve proof on a fixture), `--demo` (solver playthrough capture), `--combattest` (the Phase C combat battery) |
+| `src/win32_main.c` | Interactive front end for Windows (the primary play target): Win32 window, DIB blit of the software framebuffer, keyboard polling, performance-counter timing; links only kernel32, user32, gdi32 and the system C runtime |
+| `src/x11_main.c` | Interactive front end for Linux: an Xlib window, keymap polling, software-scaled XPutImage blit; links only the OS-shipped libX11 |
+| `src/hud.c`, `src/hud.h` | The framebuffer HUD shared by both interactive front ends: health bar and number, ammo, armor, key indicator, level, deaths, in a built-in 3x5 glyph font |
 | `src/wadtool.c` | WAD inspection tool: info, texture/flat/sprite listings, texture and picture decoding tests to PNG |
 | `src/pngw.c`, `src/img.c` | Self-contained PNG writer and RGB framebuffer |
 
@@ -75,8 +79,9 @@ visibly instead of crashing.
 
 Fixed assignments, chosen because they read well at distance: `K`
 (the key) renders as the blue keycard sprite BKEYA0, `H` (health) as
-the medikit MEDIA0. `X` (the exit) has no sprite in this prototype;
-see known limits.
+the medikit MEDIA0, `A` (ammo, Phase C) as the ammo box AMMOA0 and
+`R` (armor, Phase C) as the green armor ARM1A0. `X` (the exit) has
+no sprite in this prototype; see known limits.
 
 Worked examples in `levels/`:
 
@@ -132,22 +137,30 @@ ticks. The rules:
   played. Health persists; the key does not. In single-level
   mode the exit resets the same level fresh.
 
-Interactive controls (SDL2 front end): W/S or Up/Down walk, A/D
-strafe, Left/Right arrows or Q/E turn, Shift runs, Esc quits. The
-window is the 640x400 framebuffer scaled to 1280x800. The HUD is
-drawn into the framebuffer with a tiny built-in 3x5 glyph font
-(source data, no font assets): a health bar and number, a key
-indicator (gold when held), the level number, and the death
-count. Game events (level start, key, door, heal, damage, death,
-completion) print to stdout in the same canonical format the
-headless front end logs.
+Interactive controls (both native front ends): W/S or Up/Down
+walk, A/D strafe, Left/Right arrows or Q/E turn, Space or F
+fires the pistol (Phase C), Shift runs, Esc quits. The window is
+the 640x400 framebuffer scaled to 1280x800. The HUD is drawn into
+the framebuffer with a tiny built-in 3x5 glyph font (source data,
+no font assets): a health bar and number, ammo and armor
+readouts (Phase C), a key indicator (gold when held), the level
+number, and the death count. Game events (level start, key,
+door, heal, damage, death, completion, and the combat events)
+print to stdout in the same canonical format the headless front
+end logs.
 
-Two ways to play interactively:
+Two ways to play interactively (Linux names shown; the Windows
+build is `doom_win.exe`, same arguments):
 
 ```
-./doom_sdl assets/freedoom2.wad levels/level1.txt   # one level, repeating
-./doom_sdl assets/freedoom2.wad --seed 1337         # endless generated levels
+./doom_x11 assets/freedoom2.wad levels/level1.txt   # one level, repeating
+./doom_x11 assets/freedoom2.wad --seed 1337         # endless generated levels
 ```
+
+On Windows there is a third way: the shipped `play/` folder at
+the repository root. Double-clicking `DoomInfinite.exe` there
+finds the WAD next to the exe and starts endless mode at seed
+1337 with no arguments at all.
 
 ### Proving the loop without a display
 
@@ -194,7 +207,9 @@ upscaled to 640 by 480 with nearest neighbor during assembly
 ### Linux, headless tools (no dependencies)
 
 ```
-make            # builds wadtool and headless (and doom_sdl if SDL2 dev files exist)
+make            # builds wadtool, headless, doom_x11 (when Xlib headers
+                # are present) and doom_win.exe (when a MinGW cross
+                # compiler is found)
 make frames     # renders the scripted frame set into frames/
 ./wadtool assets/freedoom2.wad textures | head
 ./headless assets/freedoom2.wad levels/level1.txt levels/walk1.txt frames
@@ -208,45 +223,50 @@ positive turns right.
 
 ### Linux, interactive
 
+Nothing to install beyond a C compiler and the Xlib headers
+that ship with the OS (on Debian/Ubuntu the `libx11-dev`
+package, usually already present with any desktop toolchain):
+
 ```
-sudo apt install libsdl2-dev
-make doom_sdl
-./doom_sdl assets/freedoom2.wad levels/level1.txt
+make doom_x11
+./doom_x11 assets/freedoom2.wad levels/level1.txt
 ```
 
 ### Windows (JD's PC), MinGW
 
-Headless tools, with any MinGW gcc (no libraries needed). The
-game module links the generator library from `..\gen`:
+The easy path is the shipped exe: see "What JD needs to do"
+below. To build from source, any MinGW gcc does it (the game
+module links the generator library from `..\gen`); the Win32
+front end links only operating system libraries:
 
 ```
+gcc -O2 -std=gnu11 -I..\gen -o doom_win.exe src\win32_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\hud.c ..\gen\genlib.c -lgdi32 -luser32 -lm
 gcc -O2 -std=gnu11 -I..\gen -o headless.exe src\headless.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lm
 gcc -O2 -std=gnu11 -o wadtool.exe  src\wadtool.c  src\wad.c src\img.c src\pngw.c -lm
 ```
 
-Interactive: install MSYS2, then `pacman -S mingw-w64-x86_64-SDL2`
-(or unpack the SDL2 mingw SDK from libsdl.org), then:
+Then:
 
 ```
-gcc -O2 -std=gnu11 -I..\gen -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lmingw32 -lSDL2main -lSDL2 -lm
+doom_win.exe assets\freedoom2.wad levels\level1.txt
+doom_win.exe assets\freedoom2.wad --seed 1337
 ```
 
-Put `SDL2.dll` next to `doom_sdl.exe`, then:
-
-```
-doom_sdl.exe assets\freedoom2.wad levels\level1.txt
-doom_sdl.exe assets\freedoom2.wad --seed 1337
-```
+No DLLs to copy next to the exe: it imports only KERNEL32,
+USER32, GDI32 and the system C runtime (msvcrt), all part of
+Windows itself.
 
 ### What JD needs to do on his PC to walk around in it
 
-1. Copy or clone this `proto/` directory together with its
-   sibling `gen/` (the game links `gen/genlib.c`; it is
-   self-contained, assets included).
-2. Build `doom_sdl` as above (the only dependency is SDL2).
-3. Run it with the WAD and a level from `levels/`, or with
-   `--seed N` for endless generated levels. Walk with W/S,
-   strafe with A/D, turn with the arrow keys.
+1. Take the `play/` folder from the repository root (or the
+   `DoomInfinite-play.zip`): it holds `DoomInfinite.exe`,
+   `freedoom2.wad`, and the Freedoom license.
+2. Double-click `DoomInfinite.exe`. The game finds the WAD
+   next to the exe and starts endless mode at seed 1337.
+3. Walk with W/S, strafe with A/D, turn with the arrow keys
+   or Q/E, fire with Space or F, run with Shift, quit with
+   Esc. The console window behind the game shows the event
+   log.
 
 ## Verification (all run 2026-12-04, after the code review fixes)
 
@@ -490,6 +510,249 @@ in allocations); the generator integration verifies the parsed
 grid a second time, strict, before a chained level is played;
 HUD drawing is clamped to the framebuffer on every rectangle.
 
+## Phase C: combat, lookahead, and the platform layer (Dec 4, 2026)
+
+Phase C is Gizmo's P1 lane cut to Elfie's skeleton (one weapon,
+one enemy behavior, ammo and armor), plus two additions from the
+same evening: Gizmo's P6 generation lookahead, in its lite form,
+and JD's platform directive: no third-party libraries anywhere,
+our own OS-native front ends, and a Windows exe JD can simply
+double-click.
+
+### Combat rules (all numbers fixed, all in ticks or cells)
+
+- **The pistol.** `game_fire()` resolves one hitscan shot
+  instantly along the player's facing. Ammo starts at 50 (cap
+  200); each shot costs 1; firing at 0 does nothing but report
+  a dry fire (EV_DRYFIRE). The cooldown between shots is 15
+  ticks; a fire call during the cooldown is ignored entirely,
+  and a dry fire also starts the cooldown, so a held trigger
+  clicks at the firing rate. Damage is 10 per hit.
+- **Shot resolution.** A dedicated DDA in game.c walks the grid
+  from the player along the facing and returns the distance to
+  the first solid cell; it is the same traversal the renderer
+  performs, so the wall a shot stops at is the wall the player
+  sees at the center column. Enemies are tested analytically
+  against the ray: an enemy whose center projects onto the ray
+  within 0.5 cells, in front of the player and nearer than the
+  wall, is a candidate; the nearest candidate takes the hit.
+  The rule is center based, like the touch rule, and is the
+  documented approximation: the renderer occludes sprites per
+  column, the shot judges by the center ray only.
+- **Pickups.** Two new dressing cells join the encoding: `A`
+  (ammo box, AMMOA0 sprite) restores 20 ammo and `R` (armor,
+  ARM1A0 sprite) restores 50 armor up to 100. Both follow the
+  medikit's classic rule: consumed only when they would
+  actually add. The generator sprinkles them (GEN.md) and every
+  verifier treats them as open floor (ENCODING.md).
+- **Armor.** Contact damage is 10. Armor absorbs half of it,
+  rounding down (exactly 5 of 10), limited by the armor left,
+  and depletes by what it absorbed: with 3 armor left a hit
+  absorbs 3 and health loses 7. Armor is lost on death; ammo
+  is kept.
+- **Enemies hunt.** An enemy has 30 health (three pistol
+  hits). Its step clock runs from the level's start: at ticks
+  30, 60, 90, ... it attempts one step. A step happens only
+  with line of sight to the player: the centers are at most 8
+  cells apart and a grid DDA between them crosses no solid
+  cell. The step follows a BFS path over non-solid cells;
+  neighbors are explored in the fixed order east, west, south,
+  north, so equal-length routes resolve by that order, never
+  by chance. With no sight or no path the enemy holds. Contact
+  damage is unchanged from Phase A (10 per hit, per-enemy
+  60-tick cooldown, armor absorption applied). A shot enemy at
+  0 health dies: its sprite is removed, it deals no more
+  contact damage, and EV_ENEMY_DOWN is logged. Enemies may
+  share cells with each other and with pickups; only walls and
+  closed doors block their paths.
+- **Events.** SHOT (ammo after), DRYFIRE, ENEMY_HIT (enemy
+  index, its health after), ENEMY_DOWN, AMMO_PICKUP (ammo
+  after), ARMOR_PICKUP (armor after) join the log; DAMAGE now
+  also reports the armor after the hit.
+
+### Generation lookahead (P6, lite)
+
+In chain mode the next level is produced and verified the
+moment the current one starts, not when the exit is stepped
+on: `chain_load_next` installs the lookahead slot's level and
+immediately refills the slot. Production is synchronous and
+single threaded; the generator is fast and deterministic, so
+the exit transition never waits. The level sequence, the
+generator indices and the skip set are exactly what on-demand
+production produced (only EV_GEN_SKIP timing moves: a skip is
+now logged when the lookahead is produced, during the previous
+level). If a refill ever exhausted its tries, the slot simply
+stays empty and the next transition produces on the spot, as
+before.
+
+### The platform layer (SDL removed)
+
+`src/sdl_main.c` is deleted. In its place:
+
+- `src/win32_main.c`: a Win32 window (RegisterClass /
+  CreateWindow), the framebuffer converted per frame into a
+  32-bit top-down DIB and blitted with StretchDIBits, keyboard
+  state polled with GetAsyncKeyState, timing from
+  QueryPerformanceCounter, and the same fixed-step accumulator
+  and scripted `--test N` mode as before. It is a console
+  program, so the canonical event log prints in the console
+  window behind the game. With no arguments it resolves its
+  assets relative to the exe (freedoom2.wad beside it, else
+  assets/freedoom2.wad) and starts endless mode at seed 1337:
+  the double-click path.
+- `src/x11_main.c`: the same front end on the OS-shipped
+  Xlib only: XCreateSimpleWindow, keymap polling via
+  XQueryKeymap, the framebuffer upscaled 2x in software into
+  an XImage and put with XPutImage, CLOCK_MONOTONIC timing.
+- `src/hud.c`: the HUD moved out of the old front end and is
+  shared by both: two rows in a 26 px bar (health bar, HP,
+  AMMO, ARM, KEY on row 1; LV and DEATHS on row 2), with the
+  M, O and R glyphs added to the 3x5 table.
+
+The Makefile builds `doom_win.exe` with a MinGW cross compiler
+when one is found (PATH, then the bench toolroot), linking
+libgcc statically, and `doom_x11` when the Xlib headers are
+present. There is no SDL detection left anywhere.
+
+## Phase C verification (Dec 4, 2026, after the review fixes)
+
+- **Combat test** (`--combattest` on two purpose-built
+  fixtures in `levels/`): segment 1 (combat1.txt) proves the
+  approach and the shooting. The enemy steps at exactly ticks
+  30, 60 and 90 (one cell each, positions asserted), and three
+  shots fired at ticks 60, 75 and 90 produce ENEMY_HIT with
+  enemy health 20, 10, 0 and ENEMY_DOWN at tick 90. A shot
+  into a wall spends ammo and hits nothing. The ammo box
+  takes the pool 46 to 66 (the +20 pickup rule). Burning the
+  pool dry takes exactly 66 more shots; one further trigger
+  pull produces exactly one DRYFIRE and the pool stays 0.
+  Total SHOT events: 70 (3 kill, 1 wall, 66 burn). A second
+  enemy sealed behind a wall row (no line of sight, no path)
+  never moves, and the segment takes zero damage. Segment 2
+  (combat2.txt) proves armor: the pickup grants exactly 50
+  with no damage taken; the enemy then crosses the room on
+  its own, steps onto the player, and its first two hits land
+  exactly 60 ticks apart with health and armor reading 95/45
+  then 90/40: each 10-point hit split 5 absorbed, 5 through.
+  Result: PASS, both segments.
+- **Phase A battery, unchanged**: `--looptest` passes all
+  three segments (the enemy now walks to the player in
+  segment B; the test's own assertions, one hit at 90, hits
+  exactly 60 ticks apart, death and reset, fixture solved,
+  are unmodified and hold). `--solve` chains seed 1337 for 3
+  levels and seed 424242 for 10, exit 0. Enemies hunt now, so
+  the solver takes hits it never used to: seed 1337 finishes
+  at health 70, and seed 424242 dies twice and replans,
+  completing all 10 levels (Phase A had no deaths). The solve
+  summaries now also report final ammo and armor.
+- **Lookahead is behavior-preserving**: the solve logs for
+  both seeds are byte-identical to the pre-lookahead Phase C
+  logs. The level sequence did not move; only production
+  timing did.
+- **Determinism**: two identical combat test runs produce
+  byte-identical logs; two demo runs produce byte-identical
+  logs and all 256 frames byte-identical.
+- **Backward compatibility**: the standalone verifier gives
+  the five root fixtures their Phase A verdicts unchanged
+  (PASS, PASS, FAIL NO_KEY, FAIL KEY_LOCKED_AWAY, FAIL
+  EXIT_UNREACHABLE), and the pre-Phase-C generator batch still
+  verifies 24 of 24. The new batch differs from it only by
+  `A`/`R` dressings: stripping them back to `.` reproduces the
+  old batch byte for byte, all 24 files. Fresh batches from
+  the new generator: seed 1337, 24 of 24 with 0 discards and
+  24 of 24 external PASS; seed 777 stress, 200 of 200 with
+  0 discards and 200 of 200 external PASS. GEN.md has the
+  hashes.
+- **Fixture frames unchanged**: the eleven comparable scripted
+  frames re-render byte-identical to the shipped `frames/`
+  (level 1 and 2 contain no `A`/`R` cells, and the renderer
+  changes are additive). The six generator frames also
+  re-render byte-identical (no `A`/`R` cell falls in those
+  views).
+- **The Windows exe**: built on this bench with the
+  win32-thread-model MinGW from the bench toolroot
+  (gcc 13-win32), libgcc linked statically. Import table
+  machine-checked: the exe imports only KERNEL32.dll (18
+  symbols), USER32.dll (15), GDI32.dll (1: StretchDIBits) and
+  msvcrt.dll (54), 88 symbols in total, and every one resolves
+  against the export table of the corresponding system DLL
+  (checked against Wine's copies): 0 missing. No runtime DLL
+  is bundled, so there is nothing to mismatch the compiler's
+  thread model. The exe ships in the repository's `play/`
+  folder with the WAD, the license and a how-to.
+- **The X11 front end**: compiled clean on this bench and
+  smoke-tested under Xvfb: `--test 120` in fixed-level mode
+  and `--test 60` in seed mode both run the real loop (the
+  scripted wanderer takes a hunting enemy's contact hit and
+  picks up the key) and print `x11 test ok`.
+- **Wine smoke test, blocked by the bench, not the exe**:
+  Wine is installed (system 9.0 and the toolroot build), but
+  in this sandbox neither build can initialize a prefix:
+  wineboot aborts with `free(): invalid pointer` before any
+  guest program runs, on four attempts with and without a
+  display. The exe therefore could not be run under Wine
+  here. Its code is the same source that runs natively in the
+  X11 build and the headless tests, and its imports are fully
+  verified above; the first actual Windows run is JD's, from
+  the `play/` folder.
+- **Sanitizers**: the combat test, loop test, both solves,
+  the demo, the scripted frames and the X11 front end in test
+  mode all run clean under AddressSanitizer and
+  UndefinedBehaviorSanitizer, as does the malformed battery
+  (truncated and random WADs, a 2,000,000,000-lump header,
+  empty, header-only and junk levels, a wild movement script,
+  a bad seed, a loop test against a level with no enemy, a
+  solve pointed at an unwritable directory). One case in that
+  battery found a real issue; see the review below. The
+  ASan-built generator's batch is byte-identical to the
+  release batch.
+
+## Phase C code review (Dec 4, 2026, same standing order)
+
+The combat code (game.c's fire, sight, step and armor paths,
+the level and verifier symbol tables, the generator sprinkle,
+the lookahead, the two new front ends) was re-read as a
+reviewer: shot-ray versus sprite occlusion consistency, BFS
+bounds at grid edges, armor rounding, ammo underflow, enemy
+removal during iteration, and generator/verifier agreement on
+the new cells.
+
+Found and fixed:
+
+1. **The renderer's DDA could overflow on an out-of-range
+   camera (robustness, found by the sanitizer battery).** The
+   scripted front end takes `pos X Y` verbatim; a wild script
+   placing the camera at -1e308 made `(int)pl->x` saturate and
+   the DDA's cell step overflow a signed int (UBSan: `-1 +
+   -2147483648`). This is renderer code from the first round,
+   reachable only through scripted camera positions no game
+   produces; Phase C's harsher wild script exposed it.
+   `scene_render` now works on a clamped copy of the camera
+   (positions beyond 512 cells, or a non-finite angle, are
+   pulled into range). Every real render is bit-for-bit
+   unaffected, proven by the fixture frames above re-rendering
+   byte-identical after the fix, and the wild script now runs
+   clean.
+
+Checked and found sound, no change: the shot DDA and the
+renderer's traversal compute the same boundary distances, so
+a shot stops at the wall the center column shows; the enemy
+BFS and the sight DDA both treat out-of-bounds as solid and
+cap their walks; armor absorption is `damage / 2` in integer
+arithmetic, clamped by the armor remaining, and the EV_DAMAGE
+report carries both post-hit values; ammo is decremented only
+after the zero check, and pickups clamp at the cap, so the
+pool cannot underflow or overflow; a killed enemy is flagged
+taken, never removed from the array, so no iteration in the
+tick, the step pass or the shot pass can be disturbed by a
+death mid-loop; the lookahead slot is freed on consume, on
+replace and in game_free (the solve runs above are
+LeakSanitizer clean); the generator's `A`/`R` draws come
+after every earlier draw of the attempt, which is why the
+geometry proof above holds; and all four symbol tables (level
+loader, standalone verifier, generator's verifier, batch
+tool's post-write check) agree that `A` and `R` are floor.
+
 ## Honest limits
 
 - **Doors open instantly and stay open.** No opening
@@ -497,12 +760,16 @@ HUD drawing is clamped to the framebuffer on every rectangle.
   one key opens every door in the level, matching the
   verifier's semantics. The raised-leaf render is a static
   band, not an animated leaf.
-- **One enemy frame, and no way to fight back.** Enemies
+- **One enemy frame, one weapon, one behavior.** Enemies
   render as the `A1` front frame only: no rotations, no
-  animation, no AI. They hurt on contact (10 damage, 60-tick
-  per-enemy cooldown) but the player has no weapon; the only
-  answers are distance and medikits. The medikit and keycard
-  sprites share the single-frame treatment.
+  animation; when one steps to a new cell its sprite hops,
+  there is no walk cycle. Their single behavior is the Phase C
+  hunt (sight, BFS approach, contact). They have no ranged
+  attacks, no pain state and no death animation: a killed
+  enemy simply vanishes. The player's single weapon is the
+  pistol; there is no weapon view sprite, no muzzle flash and
+  no firing sound. The pickup sprites share the single-frame
+  treatment.
 - **The solve driver is a test tool, not a playing AI.** It
   follows BFS paths on the grid with full knowledge of the
   level. It proves the loop fires; it does not play well, and
@@ -531,8 +798,10 @@ HUD drawing is clamped to the framebuffer on every rectangle.
   loop is complete (key, door, pickups, damage, death, exit,
   next level), and the presentation layer is still minimal.
 - Performance: a 640x400 frame renders in well under a tenth of a
-  second on this shared bench CPU, single threaded, so the SDL2
-  front end is comfortably real time at this resolution.
+  second on this shared bench CPU, single threaded, so the
+  native front ends are comfortably real time at this
+  resolution. Enemy pathing is a small BFS per enemy per 30
+  ticks; nothing in the combat layer changes the frame budget.
 
 ## Frame inventory (frames/)
 
@@ -569,7 +838,9 @@ proto/
   src/              all C source
   levels/           palette-headed levels and movement scripts
   frames/           rendered verification frames
-  wadtool, headless built binaries (Linux x86-64)
+  wadtool, headless, doom_x11, doom_win.exe
+                    built binaries (Linux x86-64 and the
+                    Windows cross-build)
 ```
 
 The Glimmer generation run in `../runs/` and the ASCII raycaster

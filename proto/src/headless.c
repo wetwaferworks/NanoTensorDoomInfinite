@@ -67,6 +67,8 @@ typedef struct {
     game_t *g;
     int key_events, door_events, heal_events, damage_events;
     int death_events, complete_events, skip_events;
+    int shot_events, dryfire_events, enemy_hit_events;
+    int enemy_down_events, ammo_events, armor_events;
     int last_level_started;
     int need_scene;    /* a new level was installed */
     int door_pending;  /* a door opened since the last snap */
@@ -99,8 +101,32 @@ static void log_event(void *vctx, int ev, int a, int b)
         lc->heal_events++;
         break;
     case EV_DAMAGE:
-        printf("event DAMAGE health=%d\n", a);
+        printf("event DAMAGE health=%d armor=%d\n", a, b);
         lc->damage_events++;
+        break;
+    case EV_SHOT:
+        printf("event SHOT ammo=%d\n", a);
+        lc->shot_events++;
+        break;
+    case EV_DRYFIRE:
+        printf("event DRYFIRE\n");
+        lc->dryfire_events++;
+        break;
+    case EV_ENEMY_HIT:
+        printf("event ENEMY_HIT enemy=%d enemy_health=%d\n", a, b);
+        lc->enemy_hit_events++;
+        break;
+    case EV_ENEMY_DOWN:
+        printf("event ENEMY_DOWN enemy=%d\n", a);
+        lc->enemy_down_events++;
+        break;
+    case EV_AMMO_PICKUP:
+        printf("event AMMO_PICKUP ammo=%d\n", a);
+        lc->ammo_events++;
+        break;
+    case EV_ARMOR_PICKUP:
+        printf("event ARMOR_PICKUP armor=%d\n", a);
+        lc->armor_events++;
         break;
     case EV_DEATH:
         printf("event DEATH deaths=%d\n", a);
@@ -448,9 +474,10 @@ static int run_solve(const char *wadpath, const char *seedstr,
         }
         solved++;
     }
-    printf("solve summary seed=%llu levels_solved=%d deaths=%d keys=%d doors=%d skips=%d final_health=%d\n",
+    printf("solve summary seed=%llu levels_solved=%d deaths=%d keys=%d doors=%d skips=%d final_health=%d final_ammo=%d armor=%d\n",
            (unsigned long long)seed, solved, lc.death_events,
-           lc.key_events, lc.door_events, lc.skip_events, g.health);
+           lc.key_events, lc.door_events, lc.skip_events, g.health,
+           g.ammo, g.armor);
     if (outdir) { img_free(fb); scene_free(&sc); }
     game_free(&g);
     wad_free(&wad);
@@ -767,6 +794,370 @@ static int run_looptest(const char *wadpath, const char *levelpath)
 }
 
 /* ---------------------------------------------------------------- */
+/* Mode 5: --combattest                                            */
+/*                                                                 */
+/* The Phase C combat battery, on two purpose-built fixtures in  */
+/* levels/: combat1.txt (approach, shooting, ammo) and           */
+/* combat2.txt (armor). Every event is recorded with the tick    */
+/* it fired on, and the choreography asserts the documented      */
+/* numbers: enemy steps at ticks 30 and 60, hits at 60, 75 and   */
+/* 90, death on the third hit, ammo arithmetic, dry fire at      */
+/* zero, and armor absorbing exactly half of each contact hit.   */
+/* ---------------------------------------------------------------- */
+
+typedef struct { long tick; int ev, a, b; } cev_t;
+
+typedef struct {
+    logctx lc; /* counters and canonical printing, via log_event */
+    cev_t evs[8192];
+    int nev;
+    long tick; /* ticks elapsed in this segment */
+} cctx;
+
+static void combat_event(void *vctx, int ev, int a, int b)
+{
+    cctx *cc = (cctx *)vctx;
+    log_event(&cc->lc, ev, a, b);
+    if (cc->nev < (int)(sizeof(cc->evs) / sizeof(cc->evs[0]))) {
+        cc->evs[cc->nev].tick = cc->tick;
+        cc->evs[cc->nev].ev = ev;
+        cc->evs[cc->nev].a = a;
+        cc->evs[cc->nev].b = b;
+        cc->nev++;
+    }
+}
+
+/* One counted tick. Events inside the k-th tick are stamped k;
+   a game_fire call made when tick == T is stamped T. */
+static void ct_tick(cctx *cc, game_t *g, double vx, double vy)
+{
+    cc->tick++;
+    game_tick(g, vx, vy);
+}
+
+static void ct_idle(cctx *cc, game_t *g, long n)
+{
+    long i;
+    for (i = 0; i < n; i++) ct_tick(cc, g, 0.0, 0.0);
+}
+
+/* The nth (0-based) recorded event of a type, or NULL. */
+static const cev_t *ct_find(const cctx *cc, int ev, int nth)
+{
+    int i, seen = 0;
+    for (i = 0; i < cc->nev; i++) {
+        if (cc->evs[i].ev == ev) {
+            if (seen == nth) return &cc->evs[i];
+            seen++;
+        }
+    }
+    return NULL;
+}
+
+static int ct_fail;
+#define CT_CHECK(cond, ...)                                   \
+    do {                                                      \
+        if (!(cond)) {                                        \
+            fprintf(stderr, "combattest: FAIL: ");            \
+            fprintf(stderr, __VA_ARGS__);                     \
+            fprintf(stderr, "\n");                            \
+            ct_fail = 1;                                      \
+        }                                                     \
+    } while (0)
+
+/* The first living (or any) entity of a kind, or NULL. */
+static entity *ct_ent(game_t *g, char kind, int nth)
+{
+    int i, seen = 0;
+    for (i = 0; i < g->lv.nents; i++) {
+        if (g->lv.ents[i].kind == kind) {
+            if (seen == nth) return &g->lv.ents[i];
+            seen++;
+        }
+    }
+    return NULL;
+}
+
+static int ct_segment1(const char *wadpath, const char *levelpath)
+{
+    wadfile wad;
+    level lv;
+    game_t g;
+    cctx cc;
+    drive_ctx dc;
+    cell_t *path;
+    entity *e1, *e2;
+    const cev_t *ev;
+    int n, rc, i, burn_shots;
+
+    ct_fail = 0;
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "combattest: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    if (level_load(levelpath, &lv) != 0) { wad_free(&wad); return 1; }
+    memset(&cc, 0, sizeof(cc));
+    cc.lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &cc.lc;
+    dc.wad = &wad;
+    if (game_init_fixed(&g, &lv, combat_event, &cc) != 0) {
+        level_free(&lv);
+        wad_free(&wad);
+        return 1;
+    }
+    level_free(&lv);
+    path = (cell_t *)malloc(sizeof(cell_t) *
+                            (size_t)(g.lv.w * g.lv.h));
+    if (!path) { game_free(&g); wad_free(&wad); return 1; }
+
+    printf("combattest segment 1 begin level=%s\n", levelpath);
+    e1 = ct_ent(&g, 'E', 0);
+    e2 = ct_ent(&g, 'E', 1);
+    CT_CHECK(e1 && e2, "fixture needs two enemies");
+    if (!e1 || !e2) { free(path); game_free(&g); wad_free(&wad); return 1; }
+    CT_CHECK(e1->health == GAME_ENEMY_HEALTH,
+             "enemy health %d, want %d", e1->health, GAME_ENEMY_HEALTH);
+    CT_CHECK(g.ammo == GAME_START_AMMO && g.armor == 0,
+             "start ammo %d armor %d, want %d and 0",
+             g.ammo, g.armor, GAME_START_AMMO);
+    CT_CHECK(e1->x == 5.5 && e1->y == 1.5,
+             "enemy 1 at %.1f,%.1f, want 5.5,1.5", e1->x, e1->y);
+
+    /* Approach: no step before tick 30, one cell at tick 30,
+       another at tick 60, a third at tick 90. */
+    ct_idle(&cc, &g, 29);
+    CT_CHECK(e1->x == 5.5, "enemy stepped early: x=%.1f at tick 29",
+             e1->x);
+    ct_idle(&cc, &g, 1); /* tick 30 */
+    CT_CHECK(e1->x == 4.5 && e1->y == 1.5,
+             "enemy at %.1f,%.1f after tick 30, want 4.5,1.5",
+             e1->x, e1->y);
+    ct_idle(&cc, &g, 30); /* tick 60 */
+    CT_CHECK(e1->x == 3.5 && e1->y == 1.5,
+             "enemy at %.1f,%.1f after tick 60, want 3.5,1.5",
+             e1->x, e1->y);
+
+    /* Three shots at the documented ticks kill it: hits at
+       ticks 60, 75, 90 for 20, 10, 0 health. */
+    game_fire(&g);
+    ev = ct_find(&cc, EV_SHOT, 0);
+    CT_CHECK(ev && ev->tick == 60 && ev->a == 49,
+             "shot 1: want tick 60 ammo 49");
+    ev = ct_find(&cc, EV_ENEMY_HIT, 0);
+    CT_CHECK(ev && ev->tick == 60 && ev->b == 20,
+             "hit 1: want tick 60 enemy_health 20");
+    ct_idle(&cc, &g, 15); /* tick 75 */
+    game_fire(&g);
+    ev = ct_find(&cc, EV_ENEMY_HIT, 1);
+    CT_CHECK(ev && ev->tick == 75 && ev->b == 10,
+             "hit 2: want tick 75 enemy_health 10");
+    ct_idle(&cc, &g, 15); /* tick 90: the enemy steps to (2,1) */
+    CT_CHECK(e1->x == 2.5 && e1->y == 1.5,
+             "enemy at %.1f,%.1f after tick 90, want 2.5,1.5",
+             e1->x, e1->y);
+    game_fire(&g);
+    ev = ct_find(&cc, EV_ENEMY_HIT, 2);
+    CT_CHECK(ev && ev->tick == 90 && ev->b == 0,
+             "hit 3: want tick 90 enemy_health 0");
+    ev = ct_find(&cc, EV_ENEMY_DOWN, 0);
+    CT_CHECK(ev && ev->tick == 90, "enemy down: want tick 90");
+    CT_CHECK(e1->taken, "dead enemy not marked taken");
+    CT_CHECK(g.ammo == 47, "ammo %d after 3 shots, want 47", g.ammo);
+    printf("combattest segment 1: approach and kill ok "
+           "(steps at 30/60/90, hits at 60/75/90)\n");
+
+    /* A shot into a wall: SHOT only, ammo still spent. */
+    g.pl.angle = 3.141592653589793 / 2.0; /* south */
+    ct_idle(&cc, &g, 15); /* tick 105, cooldown over */
+    game_fire(&g);
+    ev = ct_find(&cc, EV_SHOT, 3);
+    CT_CHECK(ev && ev->tick == 105 && ev->a == 46,
+             "wall shot: want tick 105 ammo 46");
+    CT_CHECK(ct_find(&cc, EV_ENEMY_HIT, 3) == NULL,
+             "wall shot produced a hit");
+    printf("combattest segment 1: wall shot ok (ammo spent, no hit)\n");
+
+    /* The ammo box: 46 + 20 = 66. */
+    {
+        int ax, ay;
+        CT_CHECK(find_cell(&g.lv, 'A', &ax, &ay) == 0,
+                 "fixture has no A cell");
+        n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ax, ay,
+                     0, 0, path);
+        CT_CHECK(n >= 0, "ammo box unreachable");
+        if (n >= 0) {
+            rc = drive_path(&dc, path, n, 400L * n + 4000);
+            CT_CHECK(rc == DRIVE_OK, "drive to ammo rc=%d", rc);
+        }
+    }
+    ev = ct_find(&cc, EV_AMMO_PICKUP, 0);
+    CT_CHECK(ev && ev->a == 66,
+             "ammo pickup: want ammo 66 after, got %s",
+             ev ? "wrong value" : "no event");
+    CT_CHECK(g.ammo == 66, "ammo %d, want 66", g.ammo);
+    printf("combattest segment 1: ammo pickup ok (46 + 20 = 66)\n");
+
+    /* Burn the pool dry against the south wall, then one more
+       trigger pull: exactly one dry fire, ammo still 0. */
+    g.pl.angle = 3.141592653589793 / 2.0;
+    burn_shots = 0;
+    while (g.ammo > 0) {
+        ct_idle(&cc, &g, GAME_WEAPON_COOLDOWN);
+        game_fire(&g);
+        burn_shots++;
+        CT_CHECK(burn_shots <= 500, "ammo burn runaway");
+        if (burn_shots > 500) break;
+    }
+    CT_CHECK(burn_shots == 66, "burned %d shots, want 66", burn_shots);
+    ct_idle(&cc, &g, GAME_WEAPON_COOLDOWN);
+    game_fire(&g);
+    CT_CHECK(cc.lc.dryfire_events == 1,
+             "dry fires %d, want exactly 1", cc.lc.dryfire_events);
+    CT_CHECK(g.ammo == 0, "ammo %d after dry fire, want 0", g.ammo);
+    CT_CHECK(cc.lc.shot_events == 70,
+             "shots %d, want 70 (3 kill + 1 wall + 66 burn)",
+             cc.lc.shot_events);
+    printf("combattest segment 1: ammo accounting ok "
+           "(70 shots, pool dry, one dry fire)\n");
+
+    /* The sealed enemy never moved and nobody took damage. */
+    CT_CHECK(e2->x == 4.5 && e2->y == 7.5,
+             "sealed enemy moved to %.1f,%.1f", e2->x, e2->y);
+    CT_CHECK(cc.lc.damage_events == 0,
+             "segment 1 saw %d damage events, want 0",
+             cc.lc.damage_events);
+    for (i = 0; i < cc.nev; i++)
+        CT_CHECK(cc.evs[i].ev != EV_DEATH, "unexpected death");
+    printf("combattest segment 1: no-LOS hold ok (sealed enemy "
+           "never moved, no damage)\n");
+
+    printf("combattest segment 1 result=%s\n", ct_fail ? "FAIL" : "PASS");
+    free(path);
+    game_free(&g);
+    wad_free(&wad);
+    return ct_fail ? 1 : 0;
+}
+
+static int ct_segment2(const char *wadpath, const char *levelpath)
+{
+    wadfile wad;
+    level lv;
+    game_t g;
+    cctx cc;
+    drive_ctx dc;
+    cell_t *path;
+    entity *e1;
+    const cev_t *d1, *d2;
+    int rx, ry, n, rc;
+    long waited;
+
+    ct_fail = 0;
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "combattest: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    if (level_load(levelpath, &lv) != 0) { wad_free(&wad); return 1; }
+    memset(&cc, 0, sizeof(cc));
+    cc.lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &cc.lc;
+    dc.wad = &wad;
+    if (game_init_fixed(&g, &lv, combat_event, &cc) != 0) {
+        level_free(&lv);
+        wad_free(&wad);
+        return 1;
+    }
+    level_free(&lv);
+    path = (cell_t *)malloc(sizeof(cell_t) *
+                            (size_t)(g.lv.w * g.lv.h));
+    if (!path) { game_free(&g); wad_free(&wad); return 1; }
+
+    printf("combattest segment 2 begin level=%s\n", levelpath);
+    e1 = ct_ent(&g, 'E', 0);
+    CT_CHECK(e1 != NULL, "fixture needs an enemy");
+    if (!e1) { free(path); game_free(&g); wad_free(&wad); return 1; }
+    CT_CHECK(e1->health == GAME_ENEMY_HEALTH,
+             "enemy health %d, want %d", e1->health, GAME_ENEMY_HEALTH);
+
+    /* Pick up the armor before any contact: +50, no damage. */
+    CT_CHECK(find_cell(&g.lv, 'R', &rx, &ry) == 0,
+             "fixture has no R cell");
+    n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, rx, ry, 0, 0, path);
+    CT_CHECK(n >= 0, "armor unreachable");
+    if (n >= 0) {
+        rc = drive_path(&dc, path, n, 400L * n + 4000);
+        CT_CHECK(rc == DRIVE_OK, "drive to armor rc=%d", rc);
+    }
+    {
+        const cev_t *ev = ct_find(&cc, EV_ARMOR_PICKUP, 0);
+        CT_CHECK(ev && ev->a == 50,
+                 "armor pickup: want armor 50 after");
+        CT_CHECK(ct_find(&cc, EV_ARMOR_PICKUP, 1) == NULL,
+                 "armor picked up twice");
+    }
+    CT_CHECK(g.armor == 50, "armor %d, want 50", g.armor);
+    CT_CHECK(cc.lc.damage_events == 0,
+             "damage before contact: %d", cc.lc.damage_events);
+    printf("combattest segment 2: armor pickup ok (+50, no damage yet)\n");
+
+    /* Idle: the enemy crosses the room on its own, steps onto
+       the player, and hits through the armor. Each hit: 10
+       damage, armor absorbs 5, health loses 5, armor drops 5.
+       Hits land exactly one cooldown (60 ticks) apart. */
+    waited = 0;
+    while (cc.lc.damage_events < 2 && waited < 6000) {
+        ct_tick(&cc, &g, 0.0, 0.0);
+        waited++;
+    }
+    CT_CHECK(cc.lc.damage_events >= 2,
+             "only %d damage events after %ld idle ticks",
+             cc.lc.damage_events, waited);
+    d1 = ct_find(&cc, EV_DAMAGE, 0);
+    d2 = ct_find(&cc, EV_DAMAGE, 1);
+    CT_CHECK(d1 && d1->a == 95 && d1->b == 45,
+             "hit 1: want health 95 armor 45, got %s",
+             d1 ? "wrong values" : "no event");
+    CT_CHECK(d2 && d2->a == 90 && d2->b == 40,
+             "hit 2: want health 90 armor 40, got %s",
+             d2 ? "wrong values" : "no event");
+    if (d1 && d2)
+        CT_CHECK(d2->tick - d1->tick == GAME_ENEMY_COOLDOWN,
+                 "hit spacing %ld ticks, want %d",
+                 d2->tick - d1->tick, GAME_ENEMY_COOLDOWN);
+    CT_CHECK(g.health == 90 && g.armor == 40,
+             "after 2 hits: health %d armor %d, want 90 and 40",
+             g.health, g.armor);
+    CT_CHECK(e1->x == g.pl.x && e1->y == g.pl.y,
+             "enemy ended at %.1f,%.1f, player at %.1f,%.1f",
+             e1->x, e1->y, g.pl.x, g.pl.y);
+    printf("combattest segment 2: armor arithmetic ok "
+           "(hits at ticks %ld and %ld: 10 = 5 absorbed + 5 through)\n",
+           d1 ? d1->tick : -1L, d2 ? d2->tick : -1L);
+
+    printf("combattest segment 2 result=%s\n", ct_fail ? "FAIL" : "PASS");
+    free(path);
+    game_free(&g);
+    wad_free(&wad);
+    return ct_fail ? 1 : 0;
+}
+
+static int run_combattest(const char *wadpath, const char *dir)
+{
+    char p1[1024], p2[1024];
+    int f1, f2;
+    snprintf(p1, sizeof(p1), "%s/combat1.txt", dir);
+    snprintf(p2, sizeof(p2), "%s/combat2.txt", dir);
+    f1 = ct_segment1(wadpath, p1);
+    f2 = ct_segment2(wadpath, p2);
+    printf("combattest summary result=%s\n",
+           (f1 || f2) ? "FAIL" : "PASS");
+    return (f1 || f2) ? 1 : 0;
+}
+
+/* ---------------------------------------------------------------- */
 /* Mode 1: scripted frames (original behavior)                     */
 /* ---------------------------------------------------------------- */
 
@@ -785,6 +1176,7 @@ static int run_script(int argc, char **argv)
         fprintf(stderr, "usage: headless <wad> <level> <script> <outdir> [w h]\n");
         fprintf(stderr, "       headless --solve <wad> <seed> <nlevels> [outdir]\n");
         fprintf(stderr, "       headless --looptest <wad> <level>\n");
+        fprintf(stderr, "       headless --combattest <wad> <levelsdir>\n");
         fprintf(stderr, "       headless --demo <wad> <seed> <outdir> [step] [level2_ticks]\n");
         return 2;
     }
@@ -902,6 +1294,13 @@ int main(int argc, char **argv)
             return 2;
         }
         return run_looptest(argv[2], argv[3]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--combattest") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --combattest <wad> <levelsdir>\n");
+            return 2;
+        }
+        return run_combattest(argv[2], argv[3]);
     }
     return run_script(argc, argv);
 }

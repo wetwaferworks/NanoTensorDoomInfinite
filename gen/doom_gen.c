@@ -41,7 +41,7 @@ static char vf_lines[VF_MAXLINES][VF_MAXLINE];
 static int vf_is_sym(char c)
 {
     return c == '#' || c == '.' || c == 'S' || c == 'X' || c == 'K' ||
-           c == 'D' || c == 'E' || c == 'H';
+           c == 'D' || c == 'E' || c == 'H' || c == 'A' || c == 'R';
 }
 
 static int vf_row_len(const char *s)

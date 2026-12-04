@@ -1,0 +1,21 @@
+NanoTensor Doom: Infinite, Phase C build (Windows)
+
+Double-click DoomInfinite.exe. That is all: the game finds
+freedoom2.wad next to the exe and starts endless mode at
+seed 1337. A console window stays open behind the game and
+shows the event log; close either window to quit.
+
+Controls: W/S walk, A/D strafe, Left/Right arrows or Q/E
+turn, Space or F fire the pistol, Shift run, Esc quit.
+
+Get the blue keycard, push into the locked door to open it,
+and step onto the exit for the next level: every level is
+generated and verified before you reach it, forever. Enemies
+hunt you now, and you can shoot back: three pistol hits drop
+one. Ammo boxes and green armor are on the floor; armor
+absorbs half of every hit it takes for you.
+
+The exe is a single self-contained file built from the pure
+C source in this repository (Win32 API only, no third-party
+libraries, no DLLs to install). Art is from Freedoom 0.13.0
+under its license (LICENSE-FREEDOOM.txt).
