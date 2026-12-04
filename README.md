@@ -9,6 +9,10 @@ verify solvability, then play. The verifier is a small pure C
 program that settles the solvability question by breadth-first
 search, not by opinion.
 
+![Doom: Infinite demo](docs/demo/demo.gif)
+
+*The solver plays a generated, verified level in the real engine: seed 1337, key pickup, the locked door opening, the exit, and straight into level 2. Full video: [docs/demo/demo.mp4](docs/demo/demo.mp4).*
+
 ## Engine documentation
 
 **Start with [`docs/ENGINE.md`](docs/ENGINE.md).** It is the
@@ -46,6 +50,10 @@ tested, and code reviewed:
   whole level chains and logs every event; a 10-level chain
   completed with logs byte-identical across runs. Details in
   `proto/PROTO.md`.
+- A **demo capture mode** films the solver playing whole
+  levels in the real engine; the GIF at the top of this README
+  is seed 1337, captured frame by frame from the headless
+  front end, with an event log identical to the plain solve.
 - The **model probe** has run to completion. Zero-shot, Muse
   Glimmer began producing the level format correctly (a full
   wall border row, the start, interior walls, an enemy placed,

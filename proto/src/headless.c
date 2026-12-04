@@ -31,7 +31,18 @@
  *      headless --looptest <wad> <level> [outdir]
  *    Drives onto an enemy (one hit), retreats to a medikit
  *    (heal), returns and stands in contact until death (hits
- *    exactly 60 ticks apart), then solves the reset level. */
+ *    exactly 60 ticks apart), then solves the reset level.
+ *
+ * 4) Demo capture: the solve of mode 2, filmed.
+ *      headless --demo <wad> <seed> <outdir> [step] [level2_ticks]
+ *    Solves level 1 of the seed's chain end to end while
+ *    writing a frame every <step> ticks (default 3, so 20 fps
+ *    at the game's 60 ticks per second) as f00000.png, f00001.png,
+ *    ... in <outdir>, then samples the first <level2_ticks>
+ *    ticks of level 2 (default 360, six seconds) the same way.
+ *    A short hold on each level's spawn view brackets the
+ *    transition. Events log exactly as in solve mode, so a
+ *    demo run can be diffed against a plain solve. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,6 +210,19 @@ typedef struct {
     image *fb;
     const char *outdir;
     int door_snapped_level;
+    /* Demo capture (mode 4). When demo_step > 0, drive_hook
+       writes a frame every demo_step ticks. When demo_budget
+       > 0, the drive stops once demo_level_ticks reaches it
+       (run_demo resets that counter per level). demo_stop is
+       also set when a frame write fails; run_demo tells the
+       two apart through demo_fail. */
+    int demo_step;
+    long demo_tick;
+    long demo_frames;
+    long demo_level_ticks;
+    long demo_budget;
+    int demo_stop;
+    int demo_fail;
 } drive_ctx;
 
 /* After each tick: rebuild the scene if a new level arrived,
@@ -226,6 +250,27 @@ static void drive_hook(drive_ctx *dc)
             fprintf(stderr, "solve: cannot write %s\n", path);
         else
             printf("snap %s\n", path);
+    }
+    if (dc->demo_step > 0) {
+        char path[1024];
+        dc->demo_tick++;
+        dc->demo_level_ticks++;
+        if (dc->demo_budget > 0 &&
+            dc->demo_level_ticks >= dc->demo_budget)
+            dc->demo_stop = 1;
+        if (dc->demo_tick >= dc->demo_step) {
+            dc->demo_tick = 0;
+            scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+            snprintf(path, sizeof(path), "%s/f%05ld.png",
+                     dc->outdir, dc->demo_frames);
+            if (png_write(path, dc->fb) != 0) {
+                fprintf(stderr, "demo: cannot write %s\n", path);
+                dc->demo_fail = 1;
+                dc->demo_stop = 1;
+            } else {
+                dc->demo_frames++;
+            }
+        }
     }
 }
 
@@ -259,6 +304,7 @@ static int drive_path(drive_ctx *dc, const cell_t *path, int n,
             game_tick(g, vx, vy);
             ticks++;
             drive_hook(dc);
+            if (dc->demo_stop) return DRIVE_CHANGED;
             if (dc->lc->death_events != start_deaths) return DRIVE_DIED;
             if (dc->lc->complete_events != start_completes ||
                 g->level_no != start_level)
@@ -409,6 +455,135 @@ static int run_solve(const char *wadpath, const char *seedstr,
     game_free(&g);
     wad_free(&wad);
     return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 4: --demo                                                  */
+/* ---------------------------------------------------------------- */
+
+/* Write the current view <times> times in a row: a beat so a
+   viewer can take in a fresh level before the solver moves. */
+static int demo_hold(drive_ctx *dc, int times)
+{
+    game_t *g = dc->g;
+    int i;
+    for (i = 0; i < times; i++) {
+        char path[1024];
+        scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+        snprintf(path, sizeof(path), "%s/f%05ld.png",
+                 dc->outdir, dc->demo_frames);
+        if (png_write(path, dc->fb) != 0) {
+            fprintf(stderr, "demo: cannot write %s\n", path);
+            return 1;
+        }
+        dc->demo_frames++;
+    }
+    return 0;
+}
+
+static int run_demo(const char *wadpath, const char *seedstr,
+                    const char *outdir, const char *stepstr,
+                    const char *budgetstr)
+{
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    drive_ctx dc;
+    scene_t sc;
+    image *fb = NULL;
+    uint64_t seed;
+    char *end = NULL;
+    int step = 3;        /* one frame every 3 ticks: 20 fps */
+    long budget = 360;   /* level 2 sample: 6 s at 60 ticks/s */
+    int rc = 1;
+
+    seed = strtoull(seedstr, &end, 0);
+    if (end == seedstr || *end != 0) {
+        fprintf(stderr, "demo: bad seed %s\n", seedstr);
+        return 2;
+    }
+    if (stepstr) {
+        step = atoi(stepstr);
+        if (step < 1 || step > 60) {
+            fprintf(stderr, "demo: step must be 1..60\n");
+            return 2;
+        }
+    }
+    if (budgetstr) {
+        budget = atol(budgetstr);
+        if (budget < 0) {
+            fprintf(stderr, "demo: level2_ticks must be >= 0\n");
+            return 2;
+        }
+    }
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "demo: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &lc;
+    dc.wad = &wad;
+    dc.outdir = outdir;
+    dc.demo_step = step;
+    if (game_init_chain(&g, seed, log_event, &lc) != 0) {
+        fprintf(stderr, "demo: could not generate level 1\n");
+        wad_free(&wad);
+        return 1;
+    }
+    memset(&sc, 0, sizeof(sc));
+    dc.sc = &sc;
+    if (scene_build(&wad, &g.lv, &sc) != 0) {
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    fb = img_new(640, 400);
+    if (!fb) {
+        scene_free(&sc);
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    dc.fb = fb;
+    lc.need_scene = 0;
+    printf("demo begin seed=%llu step=%d level2_ticks=%ld\n",
+           (unsigned long long)seed, step, budget);
+
+    /* Opening beat on the level 1 spawn view. */
+    if (demo_hold(&dc, 12) != 0) goto out;
+
+    /* Level 1: the full solve, filmed. */
+    if (solve_current_level(&dc) != 0 || dc.demo_fail) {
+        fprintf(stderr, "demo: FAILED on level 1\n");
+        goto out;
+    }
+
+    /* Level 2: a beat on its spawn view, then the opening
+       budget of ticks of real play (the level may also
+       complete inside the budget; that ends the demo too). */
+    dc.demo_stop = 0;
+    dc.demo_level_ticks = 0;
+    dc.demo_budget = budget;
+    if (demo_hold(&dc, 8) != 0) goto out;
+    if (solve_current_level(&dc) != 0 || dc.demo_fail) {
+        fprintf(stderr, "demo: FAILED on level 2\n");
+        goto out;
+    }
+
+    printf("demo summary seed=%llu frames=%ld level2_ticks=%ld deaths=%d keys=%d doors=%d completes=%d\n",
+           (unsigned long long)seed, dc.demo_frames,
+           dc.demo_level_ticks, lc.death_events, lc.key_events,
+           lc.door_events, lc.complete_events);
+    rc = 0;
+out:
+    img_free(fb);
+    scene_free(&sc);
+    game_free(&g);
+    wad_free(&wad);
+    return rc;
 }
 
 /* ---------------------------------------------------------------- */
@@ -610,6 +785,7 @@ static int run_script(int argc, char **argv)
         fprintf(stderr, "usage: headless <wad> <level> <script> <outdir> [w h]\n");
         fprintf(stderr, "       headless --solve <wad> <seed> <nlevels> [outdir]\n");
         fprintf(stderr, "       headless --looptest <wad> <level>\n");
+        fprintf(stderr, "       headless --demo <wad> <seed> <outdir> [step] [level2_ticks]\n");
         return 2;
     }
     if (argc >= 7) { W = atoi(argv[5]); H = atoi(argv[6]); }
@@ -710,6 +886,15 @@ int main(int argc, char **argv)
         }
         return run_solve(argv[2], argv[3], argv[4],
                          argc >= 6 ? argv[5] : NULL);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--demo") == 0) {
+        if (argc < 5) {
+            fprintf(stderr, "usage: headless --demo <wad> <seed> <outdir> [step] [level2_ticks]\n");
+            return 2;
+        }
+        return run_demo(argv[2], argv[3], argv[4],
+                        argc >= 6 ? argv[5] : NULL,
+                        argc >= 7 ? argv[6] : NULL);
     }
     if (argc >= 2 && strcmp(argv[1], "--looptest") == 0) {
         if (argc < 4) {

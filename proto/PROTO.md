@@ -168,6 +168,27 @@ hit, retreat to a medikit and heal, return and stand in contact
 until death (checking the hits land exactly 60 ticks apart),
 then solve the reset level end to end.
 
+### Demo capture
+
+```
+./headless --demo assets/freedoom2.wad 1337 /tmp/demoframes
+```
+
+`--demo` films the solver playing. It solves level 1 of the
+seed's chain end to end while writing a frame every 3 ticks
+(20 fps at the game's 60 ticks per second) as sequentially
+numbered PNGs, adds a short hold on each level's spawn view,
+then samples the opening of level 2 (a tick budget, default
+360). Events log in the same canonical format as `--solve`, so
+a demo run diffs clean against a plain solve of the same seed.
+The published demo (repo `docs/demo/`, GIF at the top of the
+README) is seed 1337: 254 frames, 12.7 seconds, both levels
+completed inside the capture (level 2 finished in 280 of its
+360 budget ticks), event log identical to the plain solve.
+Frames render at the engine's native 640 by 400 and are
+upscaled to 640 by 480 with nearest neighbor during assembly
+(ffmpeg palette GIF and H.264 MP4).
+
 ## Build and run
 
 ### Linux, headless tools (no dependencies)
