@@ -6,7 +6,10 @@ seed 1337. A console window stays open behind the game and
 shows the event log; close either window to quit.
 
 Controls: W/S walk, A/D strafe, Left/Right arrows or Q/E
-turn, Space or F fire the pistol, Shift run, Esc quit.
+turn, Space or F fire the pistol, Shift run, Esc quit. Or
+click the game window to capture the mouse: move it to
+turn, hold the left button to fire, Esc quits and releases
+the mouse.
 
 Get the blue keycard, push into the locked door to open it,
 and step onto the exit for the next level: every level is

@@ -19,7 +19,10 @@
    mode starts at seed 1337.
 
    Controls: W/S or Up/Down walk, A/D strafe, Left/Right or
-   Q/E turn, Space or F fire, Shift run, Esc quit.
+   Q/E turn, Space or F fire, Shift run, Esc quit. Mouse:
+   click the window to capture the mouse (cursor hidden and
+   confined to the window), then moving it turns the player
+   and the left button fires; Esc quits and releases it.
 
    --test N runs N frames with scripted motion through the
    real loop (window included), prints "win test ok" and
@@ -89,10 +92,106 @@ static void win_log_event(void *ctx, int ev, int a, int b)
 
 static int g_running = 1;
 
+/* ---------------------------------------------------------------- */
+/* Mouse look (raw input)                                          */
+/*                                                                 */
+/* The mouse is read through the raw input API, so the counts  */
+/* are relative hardware deltas, free of pointer acceleration  */
+/* and ballistics. Moving the mouse only turns the player      */
+/* while the mouse is captured: a click in the window captures */
+/* it (cursor hidden, confined to the client area) and later   */
+/* clicks fire; Esc quits, which releases the capture. The     */
+/* accumulated counts are folded into the player's angle once  */
+/* per frame by the main loop, in this front end only: the     */
+/* game core never sees the mouse.                             */
+/* ---------------------------------------------------------------- */
+
+#define MOUSE_SENS 0.0025 /* radians of turn per raw count */
+
+static int g_captured = 0;   /* mouse captured for looking */
+static long g_mouse_dx = 0;  /* raw counts since the last frame */
+static int g_mouse_fire = 0; /* left button held while captured */
+
+static void mouse_capture(HWND hwnd)
+{
+    if (g_captured) return;
+    SetCapture(hwnd);
+    ShowCursor(FALSE);
+    g_captured = 1;
+}
+
+static void mouse_release(void)
+{
+    if (!g_captured) return;
+    g_captured = 0;
+    g_mouse_fire = 0;
+    ClipCursor(NULL);
+    ReleaseCapture();
+    ShowCursor(TRUE);
+}
+
+/* Keep the cursor confined to the client area while captured;
+   called every frame, so a moved or resized window re-clips. */
+static void mouse_clip(HWND hwnd)
+{
+    RECT rc;
+    POINT tl, br;
+    if (!g_captured) return;
+    GetClientRect(hwnd, &rc);
+    tl.x = rc.left;
+    tl.y = rc.top;
+    br.x = rc.right;
+    br.y = rc.bottom;
+    ClientToScreen(hwnd, &tl);
+    ClientToScreen(hwnd, &br);
+    rc.left = tl.x;
+    rc.top = tl.y;
+    rc.right = br.x;
+    rc.bottom = br.y;
+    ClipCursor(&rc);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_INPUT: {
+        BYTE buf[sizeof(RAWINPUT)];
+        UINT size = sizeof(buf);
+        if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, buf, &size,
+                            sizeof(RAWINPUTHEADER)) != (UINT)-1) {
+            RAWINPUT *raw = (RAWINPUT *)buf;
+            if (raw->header.dwType == RIM_TYPEMOUSE &&
+                !(raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
+                g_captured)
+                g_mouse_dx += raw->data.mouse.lLastX;
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        if (!g_captured)
+            mouse_capture(hwnd); /* the capturing click does not fire */
+        else
+            g_mouse_fire = 1;
+        return 0;
+    case WM_LBUTTONUP:
+        g_mouse_fire = 0;
+        return 0;
+    case WM_CAPTURECHANGED:
+        /* Capture was taken from us (alt-tab, another window):
+           put the cursor back the way we found it. */
+        if (g_captured) {
+            g_captured = 0;
+            g_mouse_fire = 0;
+            ClipCursor(NULL);
+            ShowCursor(TRUE);
+        }
+        return 0;
     case WM_DESTROY:
+        if (g_captured) {
+            ClipCursor(NULL);
+            ShowCursor(TRUE);
+            g_captured = 0;
+        }
         g_running = 0;
         PostQuitMessage(0);
         return 0;
@@ -257,6 +356,20 @@ int main(int argc, char **argv)
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 
+    /* Raw mouse input, delivered to this window even while it
+       holds the capture (see the mouse look notes above). */
+    {
+        RAWINPUTDEVICE rid;
+        rid.usUsagePage = 0x01; /* generic desktop controls */
+        rid.usUsage = 0x02;     /* mouse */
+        rid.dwFlags = RIDEV_INPUTSINK;
+        rid.hwndTarget = hwnd;
+        if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
+            fprintf(stderr, "doom_win: raw mouse input unavailable\n");
+    }
+    printf("doom_win: click the game window to capture the mouse;"
+           " Esc quits\n");
+
     memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = VW;
@@ -309,7 +422,15 @@ int main(int argc, char **argv)
         } else {
             /* one fire call per frame while the trigger is
                held; the game's own cooldown gates the rate */
-            if (key_down(VK_SPACE) || key_down('F')) game_fire(&g);
+            if (key_down(VK_SPACE) || key_down('F') || g_mouse_fire)
+                game_fire(&g);
+            /* mouse look: this frame's accumulated raw counts
+               turn the player, once, here in the front end */
+            if (g_mouse_dx != 0) {
+                g.pl.angle += (double)g_mouse_dx * MOUSE_SENS;
+                g_mouse_dx = 0;
+            }
+            mouse_clip(hwnd);
             /* fixed-step accumulator: the game only ever sees
                1/60 s ticks, however the frames arrive */
             acc += dt;
@@ -366,6 +487,7 @@ int main(int argc, char **argv)
         }
     }
 
+    mouse_release(); /* no-op unless the mouse is captured */
     DestroyWindow(hwnd);
     img_free(fb);
     scene_free(&sc);

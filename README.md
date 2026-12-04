@@ -250,7 +250,10 @@ Or one hand-made level, repeating:
 
 Walk with W/S, strafe with A/D, turn with the Left/Right
 arrows or Q/E, fire the pistol with Space or F, hold Shift to
-run, Esc quits. Get the blue keycard, push into the locked
+run, Esc quits. On Windows you can also click the game window
+to capture the mouse and turn with it, firing with the left
+mouse button; Esc quits and lets the mouse go. Get the blue
+keycard, push into the locked
 door to open it, and step onto the exit for the next level.
 Enemies hunt you now: if one can see you it comes for you, one
 cell every half second, and standing against one costs 10

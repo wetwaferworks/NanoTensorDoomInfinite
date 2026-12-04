@@ -139,7 +139,13 @@ ticks. The rules:
 
 Interactive controls (both native front ends): W/S or Up/Down
 walk, A/D strafe, Left/Right arrows or Q/E turn, Space or F
-fires the pistol (Phase C), Shift runs, Esc quits. The window is
+fires the pistol (Phase C), Shift runs, Esc quits. The Windows
+front end adds mouse look: click the window to capture the
+mouse (the cursor hides and is confined to the window), moving
+the mouse turns the player at 0.0025 radians per raw input
+count, and holding the left button fires; Esc quits and
+releases the capture, and clicking back in recaptures. The
+keyboard turn keys work alongside the mouse. The window is
 the 640x400 framebuffer scaled to 1280x800. The HUD is drawn into
 the framebuffer with a tiny built-in 3x5 glyph font (source data,
 no font assets): a health bar and number, ammo and armor
@@ -265,8 +271,9 @@ Windows itself.
    next to the exe and starts endless mode at seed 1337.
 3. Walk with W/S, strafe with A/D, turn with the arrow keys
    or Q/E, fire with Space or F, run with Shift, quit with
-   Esc. The console window behind the game shows the event
-   log.
+   Esc. Or click the game window to capture the mouse and
+   turn with it, firing with the left button. The console
+   window behind the game shows the event log.
 
 ## Verification (all run 2026-12-04, after the code review fixes)
 
@@ -599,7 +606,9 @@ before.
   window behind the game. With no arguments it resolves its
   assets relative to the exe (freedoom2.wad beside it, else
   assets/freedoom2.wad) and starts endless mode at seed 1337:
-  the double-click path.
+  the double-click path. It also reads the mouse through the
+  raw input API for mouse look (see the playtest fix section
+  below).
 - `src/x11_main.c`: the same front end on the OS-shipped
   Xlib only: XCreateSimpleWindow, keymap polling via
   XQueryKeymap, the framebuffer upscaled 2x in software into
@@ -752,6 +761,49 @@ after every earlier draw of the attempt, which is why the
 geometry proof above holds; and all four symbol tables (level
 loader, standalone verifier, generator's verifier, batch
 tool's post-write check) agree that `A` and `R` are floor.
+
+## Playtest fix: mouse look (Dec 4, 2026, evening)
+
+JD's first hands-on report from the shipped exe: he could walk
+and play, but there was no mouse capture and no mouse look.
+Both were missing because the Win32 front end was keyboard
+only. Fixed the same evening, in `src/win32_main.c` only; no
+game logic changed.
+
+- **Raw input.** The window registers for raw mouse input
+  (RegisterRawInputDevices, RIDEV_INPUTSINK) and reads the
+  relative counts out of WM_INPUT, so turning is free of
+  pointer acceleration and ballistics. Absolute-mode reports
+  (remote desktop, virtualized pointers) are ignored.
+- **Sensitivity.** 0.0025 radians per raw count (about 115
+  degrees for an 800-count sweep). The counts accumulated
+  since the last frame are folded into the player's angle
+  once per frame, in the front end only; the fixed 1/60 s
+  game loop and the game core never see the mouse.
+- **Capture.** Clicking the window captures the mouse: the
+  cursor hides and is confined to the client area (re-clipped
+  every frame, so moving or resizing the window stays
+  correct). The capturing click itself does not fire. While
+  captured, holding the left button fires the pistol through
+  the same game_fire path and cooldown as Space/F. Esc quits
+  and releases the capture; if capture is taken away (alt-tab,
+  WM_CAPTURECHANGED) the cursor and clip are restored, and
+  clicking back in recaptures. Keyboard turning (arrows, Q/E)
+  keeps working alongside the mouse.
+- **Scope.** The X11 front end stays keyboard only for now;
+  Windows is the play target and the gap JD reported.
+
+Verification (Dec 4, 2026, evening): rebuilt with the bench
+MinGW (win32 thread model flavor, libgcc static); the import
+table still shows only KERNEL32, USER32, GDI32 and msvcrt.
+The headless battery is unchanged, as it must be with game
+logic untouched: solve of seed 1337 over 3 levels ends with
+the identical summary (levels_solved=3, deaths=0, final
+health 70, final ammo 70), looptest PASS, combattest PASS.
+Under Wine on a virtual display the exe opened its window,
+registered raw input without complaint, ran the scripted
+`--test 120` mode through the real loop (an enemy landed a
+hit on schedule) and printed "win test ok", exit 0.
 
 ## Honest limits
 
