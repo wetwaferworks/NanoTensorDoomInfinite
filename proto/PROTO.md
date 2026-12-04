@@ -805,6 +805,65 @@ registered raw input without complaint, ran the scripted
 `--test 120` mode through the real loop (an enemy landed a
 hit on schedule) and printed "win test ok", exit 0.
 
+## Playtest fix 2: the visible weapon (Dec 4, 2026, evening)
+
+JD's second report from the same session: the weapon did not
+appear to be usable. The diagnosis, verified in the source:
+game_fire was never broken (hitscan resolution, ammo and the
+cooldown all correct, and the combat battery proved the
+three-shot kill). But the renderer drew no weapon view
+sprite, no muzzle flash and no hit feedback anywhere, a gap
+this document's own honest limits had recorded, so from the
+player's seat firing was completely invisible and read as
+broken. Fixed the same evening, in the draw path only.
+
+- **Weapon viewmodel.** scene_build now also decodes the
+  Freedoom pistol view sprites: PISGA0 (idle, 82x92) and
+  PISGE0 (the firing flash frame, 86x120). A new draw step,
+  scene_draw_weapon, runs after scene_render in every front
+  end (Win32, X11, headless) and blits the sprite unshaded at
+  the bottom center, scaled by framebuffer height over 200
+  (the pictures are authored for the classic 200-line view),
+  so the pistol occupies the classic share of the screen.
+- **Muzzle flash.** The flash frame shows for 3 ticks after a
+  successful shot. A dry fire shows no flash. The timing rides
+  on a presentation-only counter, shot_flash: set where
+  EV_SHOT fires, decayed per tick, read only by front ends.
+- **Hit feedback.** A hit enemy renders flash-tinted for 6
+  ticks: its distance-shaded color blended half way to white,
+  a brightening in every channel by construction. (The first
+  attempt, shading through COLORMAP level 0, was measured and
+  rejected: Doom colormaps remap palette indices rather than
+  scaling them, and 275 channel values in the test frame went
+  darker, not brighter.) The timer is a second
+  presentation-only counter, hit_flash on the entity, set
+  where EV_ENEMY_HIT fires.
+- **Crosshair.** scene_draw_weapon also draws a small plus at
+  the exact center of the view (light pixels with a dark
+  shadow pass), because the shot resolves along that ray.
+- **What did not change.** No rule, event or outcome: the two
+  counters are written at the same moments the matching
+  events fire and nothing in the game reads them back.
+
+Verification (Dec 4, 2026, evening): the full event logs of
+the solve (seed 1337 over 3 levels, and seed 424242 over 10),
+the looptest and the combattest are byte-identical to
+captures taken before the change; that identity, not the
+frame hashes, is the determinism proof for this fix. A
+throwaway harness (not shipped) fired the combat fixture's
+pistol from the start cell: health 30 to 20, hit_flash 6,
+shot_flash 3, ammo 49, and the rendered enemy differed from
+the unhit frame in 2,107 pixels inside the enemy's screen
+box, every one a brightening, zero darker; after 7 still
+ticks both counters reached 0 and the frame was byte
+identical to the pre-shot frame again. All 13 fixture frames
+were re-baselined (new hashes in the frame inventory above):
+they now carry the overlay, and repeated runs still agree
+byte for byte. The published demo was recaptured with the
+new renderer (254 frames, event log identical to the plain
+solve) and reassembled at the same format (GIF 9,710,403
+bytes, MP4 2,516,800 bytes).
+
 ## Honest limits
 
 - **Doors open instantly and stay open.** No opening
@@ -819,9 +878,10 @@ hit on schedule) and printed "win test ok", exit 0.
   hunt (sight, BFS approach, contact). They have no ranged
   attacks, no pain state and no death animation: a killed
   enemy simply vanishes. The player's single weapon is the
-  pistol; there is no weapon view sprite, no muzzle flash and
-  no firing sound. The pickup sprites share the single-frame
-  treatment.
+  pistol; it has a view sprite and a muzzle flash frame since
+  the evening playtest fix below, but no recoil animation
+  beyond that frame and no firing sound. The pickup sprites
+  share the single-frame treatment.
 - **The solve driver is a test tool, not a playing AI.** It
   follows BFS paths on the grid with full knowledge of the
   level. It proves the loop fires; it does not play well, and
@@ -874,11 +934,20 @@ hit on schedule) and printed "win test ok", exit 0.
 | s02_enemy_occluded | Imp partly behind the wall corner |
 
 Final frame hashes (SHA-256, first 16 hex digits):
-f01 194718c3d20bc000, f01_compblue 3dd1ad1f0ad4510c,
-f02 08af81e55367b84d, f03 8bab24583ef99629, f04 d42057b78181b49a,
-f05 997832f203c695f2, f06 fbb0936e5606fcc6, f07 7f9a61ae066ab169,
-g01 7a4360df608abb3d, g02 f3a54ae7c4c66009, g03 814928811aad94a5,
-s01 43dc4cfe5be55683, s02 c4fbe80a8c6a7cdb.
+f01 69214934889d1ca4, f01_compblue e4b0ecbcb9af37a1,
+f02 b4c0668941b677fd, f03 4ec700eb8947bb55, f04 cdae325702c2c57e,
+f05 9616d66109cbec0f, f06 f73e1055d65675e3, f07 6d86d26d6b375355,
+g01 42fbb19e999a8b23, g02 6c6eeb8d59dfe5b5, g03 b51349741ec219c0,
+s01 88771d00c1fb69ba, s02 55a7e81d576cb34b.
+
+These hashes were re-baselined on the evening of Dec 4, 2026:
+every frame changed because the first-person overlay (pistol
+view sprite and center crosshair, see the second playtest fix
+below) is now drawn into them. The change is rendering only;
+the determinism proof is the event logs, which are
+byte-identical to before (see that section). f07 was re-shot
+at its documented viewpoint (0.3 cells from the door face)
+because `make frames` does not produce it.
 
 ## Layout
 

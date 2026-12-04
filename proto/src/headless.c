@@ -270,6 +270,7 @@ static void drive_hook(drive_ctx *dc)
         dc->lc->door_pending = 0;
         dc->door_snapped_level = g->level_no;
         scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+        scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
         snprintf(path, sizeof(path), "%s/solve_lev%d_door.png",
                  dc->outdir, g->level_no);
         if (png_write(path, dc->fb) != 0)
@@ -287,6 +288,7 @@ static void drive_hook(drive_ctx *dc)
         if (dc->demo_tick >= dc->demo_step) {
             dc->demo_tick = 0;
             scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+            scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
             snprintf(path, sizeof(path), "%s/f%05ld.png",
                      dc->outdir, dc->demo_frames);
             if (png_write(path, dc->fb) != 0) {
@@ -453,6 +455,7 @@ static int run_solve(const char *wadpath, const char *seedstr,
         if (outdir) {
             char path[1024];
             scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
+            scene_draw_weapon(&wad, &sc, fb, g.shot_flash > 0);
             snprintf(path, sizeof(path), "%s/solve_lev%d_start.png",
                      outdir, g.level_no);
             if (png_write(path, fb) != 0) {
@@ -497,6 +500,7 @@ static int demo_hold(drive_ctx *dc, int times)
     for (i = 0; i < times; i++) {
         char path[1024];
         scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+        scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
         snprintf(path, sizeof(path), "%s/f%05ld.png",
                  dc->outdir, dc->demo_frames);
         if (png_write(path, dc->fb) != 0) {
@@ -1230,6 +1234,7 @@ static int run_script(int argc, char **argv)
             char path[1024];
             if (sscanf(line, "%*s %127s", arg) != 1) continue;
             scene_render(&wad, &lv, &sc, &pl, fb, 66.0);
+            scene_draw_weapon(&wad, &sc, fb, 0);
             snprintf(path, sizeof(path), "%s/%s.png", argv[4], arg);
             if (png_write(path, fb) != 0) {
                 fprintf(stderr, "headless: cannot write %s\n", path);

@@ -33,6 +33,11 @@ typedef struct {
     int health;  /* game layer: enemy hit points (E only) */
     int step_timer; /* game layer: ticks until an enemy's next
                        step (E only) */
+    int hit_flash;  /* presentation only: ticks the enemy sprite
+                       still renders full bright after a hit.
+                       Written where EV_ENEMY_HIT fires, decayed
+                       per tick, read only by the renderer; it
+                       feeds no rule, event or outcome */
 } entity;
 
 typedef struct {

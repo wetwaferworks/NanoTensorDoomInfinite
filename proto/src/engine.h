@@ -22,7 +22,10 @@ typedef struct {
     doom_pic health; /* MEDIA0 */
     doom_pic ammo;   /* AMMOA0 */
     doom_pic armor;  /* ARM1A0 */
+    doom_pic weapon;       /* PISGA0: the pistol, idle frame */
+    doom_pic weapon_flash; /* PISGE0: the pistol, firing flash */
     int has_enemy, has_key, has_health, has_ammo, has_armor;
+    int has_weapon, has_weapon_flash;
     unsigned char ceil_rgb[3];
     unsigned char floor_rgb[3];
 } scene_t;
@@ -37,6 +40,14 @@ void scene_free(scene_t *sc);
    resolution. fov_deg is the horizontal field of view (66 classic). */
 void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
                   const player_t *pl, image *fb, double fov_deg);
+
+/* Draw the first-person overlay into fb, after scene_render: a
+   small crosshair at the exact center of the view (the pistol
+   resolves along that ray) and the pistol view sprite anchored
+   to the bottom center. flash != 0 selects the firing frame.
+   Presentation only: nothing here feeds the game. */
+void scene_draw_weapon(const wadfile *wad, const scene_t *sc,
+                       image *fb, int flash);
 
 /* Move the player with circle collision (radius 0.2) against solid
    cells, axis separated so the player slides along walls.

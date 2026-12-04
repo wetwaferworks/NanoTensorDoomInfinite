@@ -59,6 +59,9 @@ int scene_build(const wadfile *wad, const level *lv, scene_t *sc)
     sc->has_health = wad_decode_picture(wad, "MEDIA0", &sc->health) == 0;
     sc->has_ammo = wad_decode_picture(wad, "AMMOA0", &sc->ammo) == 0;
     sc->has_armor = wad_decode_picture(wad, "ARM1A0", &sc->armor) == 0;
+    sc->has_weapon = wad_decode_picture(wad, "PISGA0", &sc->weapon) == 0;
+    sc->has_weapon_flash =
+        wad_decode_picture(wad, "PISGE0", &sc->weapon_flash) == 0;
 
     if (flat_color(wad, floor_names, sc->floor_rgb) != 0) {
         sc->floor_rgb[0] = 76; sc->floor_rgb[1] = 64; sc->floor_rgb[2] = 52;
@@ -78,6 +81,8 @@ void scene_free(scene_t *sc)
     doom_pic_free(&sc->health);
     doom_pic_free(&sc->ammo);
     doom_pic_free(&sc->armor);
+    doom_pic_free(&sc->weapon);
+    doom_pic_free(&sc->weapon_flash);
 }
 
 /* ------------------------------------------------------------------ */
@@ -365,6 +370,18 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
                         if (!pic->alpha[texy * pic->w + texx]) continue;
                         c = pic->idx[texy * pic->w + texx];
                         wad_shade(wad, levelshade, c, rgb);
+                        /* A freshly hit enemy flashes: its shaded
+                           color is blended half way to white for
+                           a few ticks, a brightening in every
+                           channel by construction. Presentation
+                           only: hit_flash is written where the
+                           hit lands and read nowhere but here. */
+                        if (e->kind == 'E' && e->hit_flash > 0) {
+                            int ch;
+                            for (ch = 0; ch < 3; ch++)
+                                rgb[ch] = (unsigned char)(rgb[ch] +
+                                          (255 - rgb[ch]) / 2);
+                        }
                         img_put(fb, stripe, y, rgb[0], rgb[1], rgb[2]);
                     }
                 }
@@ -373,4 +390,57 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
         }
     }
     free(zbuf);
+}
+
+/* The first-person overlay: crosshair and pistol view sprite.
+   The pistol pictures are authored for the classic 200-line
+   view, so the draw scale follows the framebuffer height; the
+   sprite is anchored to the bottom center, unshaded (a view
+   model sits at the camera, not in the world's light). The
+   crosshair is a small plus at the exact center with a dark
+   shadow pass, so it reads against bright and dark walls
+   alike: the pistol resolves along that center ray, and the
+   player should be able to see where it points. */
+void scene_draw_weapon(const wadfile *wad, const scene_t *sc,
+                       image *fb, int flash)
+{
+    static const int arm[4][2] = { { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } };
+    const doom_pic *pic = NULL;
+    double scale;
+    int dw, dh, x0, ybase, x, y, i, cx, cy;
+
+    cx = fb->w / 2;
+    cy = fb->h / 2;
+    for (i = 0; i < 4; i++) {
+        img_put(fb, cx + arm[i][0] + 1, cy + arm[i][1] + 1, 16, 16, 16);
+        img_put(fb, cx + arm[i][0], cy + arm[i][1], 235, 235, 235);
+    }
+
+    if (flash && sc->has_weapon_flash) pic = &sc->weapon_flash;
+    else if (sc->has_weapon) pic = &sc->weapon;
+    if (!pic) return;
+
+    scale = fb->h / 200.0;
+    dw = (int)(pic->w * scale + 0.5);
+    dh = (int)(pic->h * scale + 0.5);
+    if (dw <= 0 || dh <= 0) return;
+    x0 = (fb->w - dw) / 2;
+    ybase = fb->h; /* the grip runs off the bottom edge */
+    for (y = 0; y < dh; y++) {
+        int sy = ybase - dh + y;
+        int texy;
+        if (sy < 0 || sy >= fb->h) continue;
+        texy = (int)(((long)y * pic->h) / dh);
+        for (x = 0; x < dw; x++) {
+            int sx = x0 + x;
+            int texx;
+            unsigned char c, rgb[3];
+            if (sx < 0 || sx >= fb->w) continue;
+            texx = (int)(((long)x * pic->w) / dw);
+            if (!pic->alpha[texy * pic->w + texx]) continue;
+            c = pic->idx[texy * pic->w + texx];
+            wad_shade(wad, 0, c, rgb);
+            img_put(fb, sx, sy, rgb[0], rgb[1], rgb[2]);
+        }
+    }
 }

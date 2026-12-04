@@ -333,6 +333,7 @@ int main(int argc, char **argv)
         }
 
         scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
+        scene_draw_weapon(&wad, &sc, fb, g.shot_flash > 0);
         hud_draw(fb, &g);
 
         /* framebuffer into the image buffer, nearest-neighbor

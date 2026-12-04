@@ -21,9 +21,11 @@ static void combat_reset(game_t *g)
 {
     int i;
     g->weapon_cooldown = 0;
+    g->shot_flash = 0;
     for (i = 0; i < g->lv.nents; i++) {
         entity *e = &g->lv.ents[i];
         e->cooldown = 0;
+        e->hit_flash = 0;
         if (e->kind == 'E') {
             e->health = GAME_ENEMY_HEALTH;
             e->step_timer = GAME_ENEMY_STEP_TICKS;
@@ -383,6 +385,7 @@ void game_fire(game_t *g)
     }
     g->ammo--;
     emit(g, EV_SHOT, g->ammo, 0);
+    g->shot_flash = GAME_SHOT_FLASH_TICKS; /* presentation only */
     rdx = cos(g->pl.angle);
     rdy = sin(g->pl.angle);
     walld = cast_ray_wall(&g->lv, g->pl.x, g->pl.y, rdx, rdy);
@@ -408,6 +411,7 @@ void game_fire(game_t *g)
     if (best >= 0) {
         entity *e = &g->lv.ents[best];
         e->health -= GAME_WEAPON_DAMAGE;
+        e->hit_flash = GAME_HIT_FLASH_TICKS; /* presentation only */
         emit(g, EV_ENEMY_HIT, best, e->health);
         if (e->health <= 0) {
             e->taken = 1; /* dead: sprite gone, contact gone */
@@ -524,10 +528,14 @@ static void interactions(game_t *g)
 void game_tick(game_t *g, double vx, double vy)
 {
     int i;
-    for (i = 0; i < g->lv.nents; i++)
+    for (i = 0; i < g->lv.nents; i++) {
         if (g->lv.ents[i].cooldown > 0)
             g->lv.ents[i].cooldown--;
+        if (g->lv.ents[i].hit_flash > 0)
+            g->lv.ents[i].hit_flash--;
+    }
     if (g->weapon_cooldown > 0) g->weapon_cooldown--;
+    if (g->shot_flash > 0) g->shot_flash--;
     game_move(g, vx, vy);
     enemies_step(g);
     interactions(g);

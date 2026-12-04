@@ -90,6 +90,14 @@ typedef void (*game_event_fn)(void *ctx, int ev, int a, int b);
 #define GAME_ENEMY_LOS_RANGE 8.0 /* cells, center to center */
 #define GAME_SHOT_RADIUS 0.5    /* ray to enemy center, cells */
 
+/* Presentation timers (ticks). These counters exist only so
+   the renderer can show the muzzle flash and the enemy hit
+   flash; they are written at the same moments the matching
+   events fire and decayed per tick, and nothing in the game
+   ever reads them back. */
+#define GAME_SHOT_FLASH_TICKS 3 /* muzzle flash after a real shot */
+#define GAME_HIT_FLASH_TICKS 6  /* enemy flash after being hit */
+
 typedef struct {
     level lv;       /* mutable working copy */
     level pristine; /* untouched copy, the death reset source */
@@ -98,6 +106,9 @@ typedef struct {
     int armor;
     int ammo;
     int weapon_cooldown; /* ticks until the pistol may fire again */
+    int shot_flash; /* presentation only: ticks of muzzle flash
+                       left; set by a successful shot, never by
+                       a dry fire; read only by front ends */
     int deaths;
     int has_key;
     int level_no;   /* 1-based count of levels started */
