@@ -1,0 +1,9 @@
+# Level 2: start view facing east across the open room, then a view
+# south showing the enemy across the room, then the door from the
+# south side after walking around (door cell is at (8,4)).
+snap g01_start
+turn 90
+snap g02_south_room
+pos 8.5 6.5
+face -90
+snap g03_door_south

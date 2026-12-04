@@ -1,0 +1,14 @@
+# Scripted walk through level 1: start view, advance east down the
+# corridor, turn south, advance, face the locked door up close,
+# then step back for the wider door shot.
+snap f01_start
+fwd 2.4
+snap f02_corridor
+turn 90
+snap f03_south_turn
+fwd 2.0
+snap f04_south_hall
+turn -90
+snap f05_door_close
+back 1.2
+snap f06_door_far

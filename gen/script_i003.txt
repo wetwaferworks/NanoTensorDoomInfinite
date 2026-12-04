@@ -1,0 +1,8 @@
+# i003 (16x16): start view toward the door side (door at (1,9),
+# bearing from S (4,7) is about 146 deg), then a key view looking
+# north up column 6 at the K at (6,2).
+face 146
+snap i003_start_to_door
+pos 6.5 4.5
+face -90
+snap i003_key_view

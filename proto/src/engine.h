@@ -1,0 +1,49 @@
+#ifndef ENGINE_H
+#define ENGINE_H
+
+#include "wad.h"
+#include "level.h"
+#include "img.h"
+
+/* Player state: position in cell units (1.0 = one grid cell), angle
+   in radians. Angle 0 faces east (+x); positive angles rotate toward
+   south (+y), which is a right turn on screen. */
+typedef struct {
+    double x, y;
+    double angle;
+} player_t;
+
+/* Decoded art for one level, built once from the WAD. */
+typedef struct {
+    doom_tex wall;
+    doom_tex door;
+    doom_pic enemy;  /* sprite named by the level @enemy prefix, A1 frame */
+    doom_pic key;    /* BKEYA0 */
+    doom_pic health; /* MEDIA0 */
+    int has_enemy, has_key, has_health;
+    unsigned char ceil_rgb[3];
+    unsigned char floor_rgb[3];
+} scene_t;
+
+/* Build the scene for a level. Texture and sprite names that do not
+   resolve in the WAD produce a warning on stderr and a fallback.
+   Returns 0 on success (fallbacks still count as success). */
+int scene_build(const wadfile *wad, const level *lv, scene_t *sc);
+void scene_free(scene_t *sc);
+
+/* Render one frame. fb must already be allocated at the desired
+   resolution. fov_deg is the horizontal field of view (66 classic). */
+void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
+                  const player_t *pl, image *fb, double fov_deg);
+
+/* Move the player with circle collision (radius 0.2) against solid
+   cells, axis separated so the player slides along walls.
+   vx, vy are world-space velocity in cells per second. */
+void player_step(const level *lv, player_t *pl, double vx, double vy, double dt);
+
+/* Move relative to facing: fwd and strafe are distances in cells,
+   applied in small substeps at walking pace so collision stays
+   stable. strafe > 0 moves right. */
+void player_walk(const level *lv, player_t *pl, double fwd, double strafe);
+
+#endif

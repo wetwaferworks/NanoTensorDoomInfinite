@@ -256,3 +256,7 @@ What remains unknown:
 - `run_probe.sh` (detached driver), `extract_gen.py` (log extractor,
   tooling)
 - `runs/` (raw engine logs, extracted generations, verifier output)
+
+## Collection addendum (Elfie, 2026-12-04 ~3:00 PM EST)
+
+Sample 1 COMPLETED (driver exit=0, ended 2026-12-04T17:49:29Z; prefill 1521.7 s). Generated text, verbatim: " \n##########\n#S..#....#\n#..#.#..E#\n#.." then "[sequence full]" (token cap). Classification: MODEL output, INCOMPLETE. The fragment is format-correct (full wall border row, S at top-left interior, interior wall segments, an E placed) and matches NEITHER fixture verbatim (valid_1 row 2 is #S...#...#; valid_2 is #S.......#; her rows do not appear in prompt1.txt). Zero-shot, she began producing the format unprompted by any copy. Not verifier-runnable: 3.5 of 10 rows. Sample 2: started 17:49:29Z, prompt loaded (131 tokens), produced NO generation, left no completion record, process gone. Classification: INFRA, no result. Probe is now fully stopped; both samples accounted for.

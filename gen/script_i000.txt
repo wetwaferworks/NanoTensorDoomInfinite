@@ -1,0 +1,8 @@
+# i000 (11x16): start view toward the door side (door at (1,11),
+# bearing from S (7,10) is about 170 deg), then a door close-up
+# from the cell directly north of the door.
+face 170
+snap i000_start_to_door
+pos 1.5 10.5
+face 90
+snap i000_door_closeup

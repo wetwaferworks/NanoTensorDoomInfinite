@@ -1,0 +1,8 @@
+# i002 (16x14): start view toward the door side (door at (9,6),
+# bearing from S (2,2) is about 30 deg), then an enemy view from
+# inside the exit region looking north at the E at (6,7).
+face 30
+snap i002_start_to_door
+pos 6.5 11.5
+face -90
+snap i002_enemy_view
