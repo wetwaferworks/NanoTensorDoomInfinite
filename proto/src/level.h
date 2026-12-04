@@ -17,11 +17,15 @@
 
    Defaults when a line is absent: STARTAN3, BIGDOOR2, TROO.
    The grid itself is unchanged: # wall, . floor, S start, X exit,
-   K key, D locked door, E enemy, H health. */
+   K key, D locked door, E enemy, H health. The game layer adds
+   one runtime-only cell: d, an opened door (never in files the
+   generator emits; level files containing it load fine). */
 
 typedef struct {
     double x, y; /* cell center coordinates */
     char kind;   /* 'E', 'K' or 'H' */
+    int taken;   /* game layer: pickup consumed (K, H) */
+    int cooldown;/* game layer: ticks until an enemy may hit again */
 } entity;
 
 typedef struct {
@@ -37,10 +41,15 @@ typedef struct {
 
 /* Load a level file. Returns 0 on success, prints why on failure. */
 int level_load(const char *path, level *lv);
+/* Load a level from an in-memory text buffer (same format).
+   Returns 0 on success, prints why on failure. */
+int level_load_mem(const char *text, level *lv);
+/* Deep copy a level (cells and entities). Returns 0 on success. */
+int level_clone(level *dst, const level *src);
 void level_free(level *lv);
 
-/* Solid for movement and rays: walls and doors (doors stay shut in
-   the prototype), plus anything out of bounds. */
+/* Solid for movement and rays: walls and closed doors, plus
+   anything out of bounds. An opened door ('d') is not solid. */
 int level_solid(const level *lv, int cx, int cy);
 char level_at(const level *lv, int cx, int cy);
 

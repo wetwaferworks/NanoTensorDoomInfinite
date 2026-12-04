@@ -19,10 +19,11 @@ dependencies beyond the C runtime.
 | File | Role |
 |------|------|
 | `src/wad.c`, `src/wad.h` | WAD reader: directory lookup, PLAYPAL, COLORMAP, Doom picture (patch) decoding, TEXTURE1/PNAMES texture compositing, flat color averaging |
-| `src/level.c`, `src/level.h` | Grid level loader with the optional `@wall` / `@door` / `@enemy` palette header |
+| `src/level.c`, `src/level.h` | Grid level loader (file and in-memory) with the optional `@wall` / `@door` / `@enemy` palette header |
 | `src/engine.c`, `src/engine.h` | Scene build, DDA texture-mapped raycaster with COLORMAP distance shading, billboard sprites with per-column depth occlusion, player movement with circle collision |
-| `src/headless.c` | Scripted front end: reads a movement script, writes PNG frames |
-| `src/sdl_main.c` | Interactive front end: SDL2 window, keyboard walking |
+| `src/game.c`, `src/game.h` | The gameplay loop: fixed-step ticks, key and door logic, pickups, contact damage with per-enemy cooldowns, death and reset, exit handling, and endless level chaining through genlib |
+| `src/headless.c` | Three front ends in one: scripted frames, `--solve` (BFS-driven end-to-end play of generated level chains), `--looptest` (damage, heal, death and solve proof on a fixture) |
+| `src/sdl_main.c` | Interactive front end: SDL2 window, keyboard walking, fixed-step accumulator, framebuffer HUD (health, key, level, deaths) |
 | `src/wadtool.c` | WAD inspection tool: info, texture/flat/sprite listings, texture and picture decoding tests to PNG |
 | `src/pngw.c`, `src/img.c` | Self-contained PNG writer and RGB framebuffer |
 
@@ -93,14 +94,79 @@ Worked examples in `levels/`:
 
 Movement model: position and facing angle, walk 3.2 cells per second
 (5.4 running), circle collision with radius 0.2 cells, axis separated
-so you slide along walls. Doors are solid in this prototype: the
-locked door is scenery and a wall for movement until an unlock pass
-adds key logic (the verifier's solvability rules already treat it
-that way; the game just does not open it yet).
+so you slide along walls.
+
+### The gameplay loop (Phase A, Dec 4, 2026)
+
+The game advances in fixed steps of 1/60 s (`game_tick`). No wall
+clock and no randomness anywhere in the loop; all timing is in
+ticks. The rules:
+
+- **Key and door.** Walking onto the `K` cell picks up the key
+  (its sprite is removed). A `D` door blocks movement until the
+  player has the key; with the key, moving into the door opens
+  it. The opened cell becomes `d`, permanently passable for the
+  level. Rendering choice: an opened door is drawn as a **raised
+  leaf**, the top quarter of the door texture hanging at the top
+  of the doorway when a ray passes through the cell, with open
+  passage beneath it (the classic retracted-door look), instead
+  of vanishing or staying a full panel.
+- **Health.** Starts at 100 and persists across levels. An `H`
+  medikit restores 25, up to 100, and is consumed, but only when
+  it would actually heal: at full health the player walks past
+  and leaves it for later (the classic rule).
+- **Enemies.** Still static sprites with no AI, but contact is
+  dangerous: centers within 0.5 cells deal 10 damage, with a
+  per-enemy cooldown of 60 ticks (one hit per second from the
+  same enemy, exactly, verified below).
+- **Death.** At 0 health the player dies: the death is counted,
+  health is restored to 100, and the current level resets to its
+  pristine state (key, door and pickups restored, player back at
+  the start).
+- **Exit and chaining.** Stepping onto `X` completes the level.
+  In seed mode the game generates the next level from the next
+  generator index (genlib, the same stream discipline as the
+  batch tool), re-verifies the parsed grid with the strict
+  verifier before play, and goes on forever; a candidate that
+  somehow failed verification would be skipped and logged, never
+  played. Health persists; the key does not. In single-level
+  mode the exit resets the same level fresh.
 
 Interactive controls (SDL2 front end): W/S or Up/Down walk, A/D
 strafe, Left/Right arrows or Q/E turn, Shift runs, Esc quits. The
-window is the 640x400 framebuffer scaled to 1280x800.
+window is the 640x400 framebuffer scaled to 1280x800. The HUD is
+drawn into the framebuffer with a tiny built-in 3x5 glyph font
+(source data, no font assets): a health bar and number, a key
+indicator (gold when held), the level number, and the death
+count. Game events (level start, key, door, heal, damage, death,
+completion) print to stdout in the same canonical format the
+headless front end logs.
+
+Two ways to play interactively:
+
+```
+./doom_sdl assets/freedoom2.wad levels/level1.txt   # one level, repeating
+./doom_sdl assets/freedoom2.wad --seed 1337         # endless generated levels
+```
+
+### Proving the loop without a display
+
+The headless front end gained two modes that drive the real
+engine (real movement, real collision, real game ticks):
+
+```
+./headless --solve assets/freedoom2.wad 1337 3 /tmp/solveframes
+./headless --looptest assets/freedoom2.wad levels/level1.txt
+```
+
+`--solve` chains generated levels from a seed. Per level, a BFS
+over the verifier's own reachability (doors closed before the
+key, open after it) finds a cell path S to K to X, and the
+player is driven along it; every game event is logged. `--looptest`
+runs a scripted ordeal on a fixture level: take exactly one enemy
+hit, retreat to a medikit and heal, return and stand in contact
+until death (checking the hits land exactly 60 ticks apart),
+then solve the reset level end to end.
 
 ## Build and run
 
@@ -129,10 +195,11 @@ make doom_sdl
 
 ### Windows (JD's PC), MinGW
 
-Headless tools, with any MinGW gcc (no libraries needed):
+Headless tools, with any MinGW gcc (no libraries needed). The
+game module links the generator library from `..\gen`:
 
 ```
-gcc -O2 -std=gnu11 -o headless.exe src\headless.c src\wad.c src\level.c src\engine.c src\img.c src\pngw.c -lm
+gcc -O2 -std=gnu11 -I..\gen -o headless.exe src\headless.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lm
 gcc -O2 -std=gnu11 -o wadtool.exe  src\wadtool.c  src\wad.c src\img.c src\pngw.c -lm
 ```
 
@@ -140,21 +207,24 @@ Interactive: install MSYS2, then `pacman -S mingw-w64-x86_64-SDL2`
 (or unpack the SDL2 mingw SDK from libsdl.org), then:
 
 ```
-gcc -O2 -std=gnu11 -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\img.c src\pngw.c -lmingw32 -lSDL2main -lSDL2 -lm
+gcc -O2 -std=gnu11 -I..\gen -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lmingw32 -lSDL2main -lSDL2 -lm
 ```
 
 Put `SDL2.dll` next to `doom_sdl.exe`, then:
 
 ```
 doom_sdl.exe assets\freedoom2.wad levels\level1.txt
+doom_sdl.exe assets\freedoom2.wad --seed 1337
 ```
 
 ### What JD needs to do on his PC to walk around in it
 
-1. Copy or clone this `proto/` directory (it is self-contained,
-   assets included).
+1. Copy or clone this `proto/` directory together with its
+   sibling `gen/` (the game links `gen/genlib.c`; it is
+   self-contained, assets included).
 2. Build `doom_sdl` as above (the only dependency is SDL2).
-3. Run it with the WAD and a level from `levels/`. Walk with W/S,
+3. Run it with the WAD and a level from `levels/`, or with
+   `--seed N` for endless generated levels. Walk with W/S,
    strafe with A/D, turn with the arrow keys.
 
 ## Verification (all run 2026-12-04, after the code review fixes)
@@ -213,6 +283,57 @@ doom_sdl.exe assets\freedoom2.wad levels\level1.txt
   SDK build is the one on JD's PC, using the instructions above.
   The Makefile builds `doom_sdl` automatically wherever pkg-config
   finds SDL2.
+
+## Phase A verification (Dec 4, 2026, after the Phase A review fixes)
+
+The gameplay loop build was verified end to end, in the engine,
+not on paper:
+
+- **Generator regression**: the genlib extraction is mechanical.
+  The rebuilt batch tool regenerates the shipped seed 1337 batch
+  byte-identically (all 24 files), the 200-level seed 777 stress
+  batch runs with zero discards, and the standalone
+  `doom_verify` agrees 200 of 200 on it.
+- **Fixture frames unchanged**: all thirteen scripted frames
+  re-rendered after the level loader refactor and the engine
+  changes; every SHA-256 matches the values recorded in this
+  document. The scripted front end does not run the game loop,
+  so doors stay shut there, exactly as before.
+- **Loop test** (`--looptest` on level 1): one enemy hit
+  (health 90), medikit heal (back to 100), then standing in
+  contact: 10 hits, death, level reset, player back at start.
+  Consecutive hits while standing landed **exactly 60 ticks
+  apart**, the cooldown arithmetic made visible. The reset
+  level then solved end to end: KEY, DOOR_OPEN at cell (5,3),
+  LEVEL_COMPLETE. Result: PASS.
+- **Solve mode**: seed 1337 chained 3 generated levels (KEY,
+  DOOR_OPEN, LEVEL_COMPLETE on each; the palettes and door
+  cells match the shipped batch files for the same seed and
+  indices). Seed 424242 chained 10 levels with no deaths and
+  no generator skips. Two identical runs produce identical
+  event logs (byte for byte) and byte-identical frames.
+- **Open door rendering**: a door opened in the real game and
+  viewed from 1.2 cells back shows the raised leaf, the top
+  quarter of BIGDOOR2 hanging at the top of the doorway, with
+  the exit region visible beneath it. Visually confirmed.
+- **HUD**: rendered with health 37, key held, level 12, deaths
+  2: the bar shows the yellow band (correct for 26 to 50
+  health), the key box is filled gold, all glyphs legible.
+- **SDL2 front end**: rebuilt against the same bench shim and
+  real runtime: `--test 120` passes in both fixed-level mode
+  (the scripted wander picks up the key on its own) and seed
+  mode (level 1 of seed 1337 generates and plays). Still not
+  compiled against the official SDK headers on this bench; the
+  first canonical SDK build is on the reader's machine.
+- **Sanitizers**: everything above, plus the malformed-input
+  battery (truncated and random WADs, a 2,000,000,000-lump
+  header, empty, header-only and junk levels, a wild movement
+  script, a bad seed, a loop test against a level with no
+  enemy, a solve run pointed at an unwritable output
+  directory), runs clean under AddressSanitizer and
+  UndefinedBehaviorSanitizer, including the SDL front end in
+  both modes. The ASan-built generator's batch is identical to
+  the release batch.
 
 ## Code review (ordered by JD, Dec 4, 2026: quality over speed)
 
@@ -285,17 +406,86 @@ the destination box only, axis separated, and out-of-bounds cells
 are solid, so the player cannot leave the grid or tunnel at walk
 speeds (max step per substep is about 0.013 cells).
 
-Consciously left as known limits: see the next section.
+Consciously left as known limits: see the next sections.
+
+## Phase A code review (Dec 4, 2026, same standing order)
+
+The new and touched code (game.c, the level loader refactor,
+the renderer's opened-door pass, the headless solve and loop
+test modes, the SDL game integration, the genlib extraction)
+was re-read end to end as a reviewer: door state transitions,
+pickup consumption, damage cooldown arithmetic, generator
+integration memory handling across level loads, leak behavior
+per level transition, and HUD bounds. Findings, all fixed and
+re-verified (the whole Phase A verification above was re-run
+afterwards, and the fixture frames and solve logs are unchanged
+by the fixes):
+
+1. **WAD leaked on level-load failure paths (memory).** The
+   scripted front end loaded the WAD, then returned early when
+   the level failed to load, never freeing the WAD (about
+   28 MB with its tables). The same shape existed on the
+   scene-build, framebuffer and script-open failure paths, and
+   in the loop test's setup failures. LeakSanitizer caught all
+   three malformed-level cases. Every early return in the new
+   and touched front ends now frees what it holds; the battery
+   re-runs clean.
+2. **Medikits were consumed at full health (rules).** Walking
+   over a medikit at 100 health ate it for a heal of zero. The
+   classic rule now applies: a medikit is consumed only when it
+   would actually heal. The loop test's heal (at 90) is
+   unaffected; a full-health solve no longer logs phantom
+   heals.
+3. **Level reset could leave a dangling grid (robustness).**
+   If a death reset ever failed mid-clone (allocation failure
+   only), the working level could be left with dimensions but
+   no cells, and the renderer's cell lookup would dereference
+   null. `level_at` now treats a missing grid as solid wall,
+   and the chain-failure path in level completion resets the
+   level instead of re-firing the exit every tick.
+4. **A comment claimed the parse lines were unmodified.**
+   The shared level parser strips trailing newlines in place;
+   the comment now says so, and both loaders own their line
+   copies for exactly that reason.
+5. **The solve mode's frame-write failure path leaked
+   everything (memory).** Found during the publish
+   verification, after the review pass above: `--solve` with
+   an unwritable output directory returned without freeing
+   the framebuffer, the scene, the game, or the WAD (29.7 MB
+   under LeakSanitizer). The solve-failure path directly
+   below it already freed correctly; the frame-write path
+   now frees the same way, the case is in the battery above,
+   and the solve logs are unchanged by the fix.
+
+Checked and found sound, no change: the door hook opens only
+doors that actually block the attempted axis move (at most the
+four cells a player box can overlap; the retry guard is 8);
+cooldowns decrement once per tick before interactions, which
+is what makes the 60-tick spacing exact; level transitions
+free both level copies and rebuild from the pristine clone,
+with the scene rebuilt by the front end from the new level's
+palette (verified across 10-level chains under ASan, no growth
+in allocations); the generator integration verifies the parsed
+grid a second time, strict, before a chained level is played;
+HUD drawing is clamped to the framebuffer on every rectangle.
 
 ## Honest limits
 
-- **Doors do not open.** `D` cells are solid and textured as doors.
-  Key pickup and door opening are the obvious next game-logic step;
-  the level semantics and the verifier already carry the key/door
-  relationship.
-- **One enemy frame.** Enemies render as the `A1` front frame
-  only: no rotations, no animation, no AI, no combat. The medikit
-  and keycard sprites share the same single-frame treatment.
+- **Doors open instantly and stay open.** No opening
+  animation timing, no closing, and the key is not consumed:
+  one key opens every door in the level, matching the
+  verifier's semantics. The raised-leaf render is a static
+  band, not an animated leaf.
+- **One enemy frame, and no way to fight back.** Enemies
+  render as the `A1` front frame only: no rotations, no
+  animation, no AI. They hurt on contact (10 damage, 60-tick
+  per-enemy cooldown) but the player has no weapon; the only
+  answers are distance and medikits. The medikit and keycard
+  sprites share the single-frame treatment.
+- **The solve driver is a test tool, not a playing AI.** It
+  follows BFS paths on the grid with full knowledge of the
+  level. It proves the loop fires; it does not play well, and
+  it is not evidence about difficulty or fun.
 - **The exit cell has no 3D marker yet.** `X` is plain floor in the
   render. A sign texture on an adjacent wall or a floor marker is
   future work.
@@ -315,9 +505,10 @@ Consciously left as known limits: see the next section.
 - **Level loader line buffer is 511 characters**, ample for the
   lab's grids; a wider level would need a bigger buffer. Level
   files with no valid grid are rejected with an error.
-- **No sound, no saving, no menus.** This is a walk-around
-  prototype: the pipeline from selected art to a playable view is
-  the deliverable.
+- **No sound, no saving, no menus.** The deliverable is the
+  pipeline from selected art to a playable, endless game: the
+  loop is complete (key, door, pickups, damage, death, exit,
+  next level), and the presentation layer is still minimal.
 - Performance: a 640x400 frame renders in well under a tenth of a
   second on this shared bench CPU, single threaded, so the SDL2
   front end is comfortably real time at this resolution.

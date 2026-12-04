@@ -37,6 +37,15 @@ tested, and code reviewed:
 - The **textured prototype** walks the same levels in real
   Freedoom textures and sprites, with movement and collision,
   in headless (scripted) and SDL2 (interactive) front ends.
+- The **gameplay loop is complete and endless** (Phase A,
+  December 4, 2026): key pickup, doors that open with the key,
+  medikits and health, enemy contact damage with fixed
+  cooldowns, death and level reset, and exit chaining into the
+  next generated level, verified inside the game before it is
+  played. A headless solve mode drives the real engine through
+  whole level chains and logs every event; a 10-level chain
+  completed with logs byte-identical across runs. Details in
+  `proto/PROTO.md`.
 - The **model probe** has run to completion. Zero-shot, Muse
   Glimmer began producing the level format correctly (a full
   wall border row, the start, interior walls, an enemy placed,
@@ -80,17 +89,20 @@ pure C.
 - `level_broken_nokey.txt`, `level_broken_keybehind.txt`,
   `level_broken_exitwalled.txt`: verifier self-test fixtures,
   one per solvability failure mode.
-- `gen/`: the seeded procedural level generator (`doom_gen.c`),
-  its documentation (`GEN.md`), a shipped batch of 24 verified
+- `gen/`: the seeded procedural level generator (`genlib.c`
+  core with the `doom_gen.c` batch front end), its
+  documentation (`GEN.md`), a shipped batch of 24 verified
   levels, and rendered playability frames.
 - `raycast/`: the character raycaster (`raycast.c`), its
   documentation (`RAYCAST.md`), and rendered frames (text and
   PNG) of both fixture levels.
 - `proto/`: the textured playable prototype: WAD reader,
-  texture-mapped DDA raycaster, billboard sprites, movement and
-  collision, headless and SDL2 front ends, the Freedoom 0.13.0
-  assets, palette-headed levels, movement scripts, verification
-  frames, and full documentation (`PROTO.md`).
+  texture-mapped DDA raycaster, billboard sprites, movement
+  and collision, the gameplay loop (key, door, health, damage,
+  death, endless chaining), headless and SDL2 front ends, the
+  Freedoom 0.13.0 assets, palette-headed levels, movement
+  scripts, verification frames, and full documentation
+  (`PROTO.md`).
 - `prompt1.txt`, `prompt2.txt`: the two zero-shot probe prompts,
   verbatim.
 - `run_probe.sh`: the probe driver. It runs the two samples
@@ -121,7 +133,7 @@ Generate verified levels:
 
 ```
 cd gen
-cc -O2 -std=gnu11 -o doom_gen doom_gen.c
+cc -O2 -std=gnu11 -o doom_gen doom_gen.c genlib.c
 ./doom_gen --seed 1337 --count 24 --outdir levels
 ```
 
@@ -135,7 +147,83 @@ make
 sudo apt install libsdl2-dev   # for the interactive build
 make doom_sdl
 ./doom_sdl assets/freedoom2.wad levels/level1.txt
+./doom_sdl assets/freedoom2.wad --seed 1337   # endless generated levels
 ```
+
+## Play it tonight
+
+Exact steps, from clone to walking. The only dependency is
+SDL2 for the interactive window; everything else, including
+the Freedoom assets, is in the repository.
+
+### Windows (MSYS2)
+
+1. Install MSYS2 from https://www.msys2.org and open the
+   "MSYS2 MinGW 64-bit" shell.
+2. Install the toolchain and SDL2:
+
+   ```
+   pacman -Syu
+   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 git make
+   ```
+
+3. Clone and build (from the `proto` directory; the game also
+   links the generator library in `gen`, so build from the
+   repository root layout as cloned):
+
+   ```
+   git clone https://github.com/wetwaferworks/NanoTensorDoomInfinite.git
+   cd NanoTensorDoomInfinite/proto
+   make doom_sdl
+   ```
+
+   The Makefile finds SDL2 through pkg-config. If you prefer
+   to compile by hand:
+
+   ```
+   gcc -O2 -std=gnu11 -I..\gen -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lmingw32 -lSDL2main -lSDL2 -lm
+   ```
+
+   Either way, put `SDL2.dll` (from
+   `C:\msys64\mingw64\bin\SDL2.dll`) next to `doom_sdl.exe`.
+
+4. Play, endless mode:
+
+   ```
+   doom_sdl.exe assets\freedoom2.wad --seed 1337
+   ```
+
+   Or one hand-made level, repeating:
+   `doom_sdl.exe assets\freedoom2.wad levels\level1.txt`
+
+### Linux
+
+1. Install a C compiler and SDL2 development files, e.g. on
+   Debian or Ubuntu: `sudo apt install build-essential libsdl2-dev git`
+2. Clone and build:
+
+   ```
+   git clone https://github.com/wetwaferworks/NanoTensorDoomInfinite.git
+   cd NanoTensorDoomInfinite/proto
+   make doom_sdl
+   ```
+
+3. Play, endless mode:
+
+   ```
+   ./doom_sdl assets/freedoom2.wad --seed 1337
+   ```
+
+### How to play
+
+Walk with W/S, strafe with A/D, turn with the Left/Right
+arrows or Q/E, hold Shift to run, Esc quits. Get the blue
+keycard, push into the locked door to open it, mind the
+enemies (standing against one costs 10 health a second), grab
+medikits when you are hurt, and step onto the exit for the
+next level. Health, key, level number, and deaths are on the
+HUD at the top left. Pick any seed you like; the same seed
+always deals the same levels, in the same order.
 
 ## Findings so far
 

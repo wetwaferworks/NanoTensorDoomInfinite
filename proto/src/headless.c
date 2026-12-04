@@ -1,17 +1,37 @@
-/* headless: render PNG frames from a movement script.
-   Usage: headless <wad> <level> <script> <outdir> [width height]
-
-   Script commands, one per line (# starts a comment):
-     snap NAME     render the current view to <outdir>/NAME.png
-     turn DEG      rotate in place (positive = right turn)
-     face DEG      set absolute facing (0 = east, 90 = south)
-     fwd D         walk forward D cells (collision applies)
-     back D        walk backward D cells
-     left D        strafe left D cells
-     right D       strafe right D cells
-     pos X Y       teleport to cell coordinates X, Y
-   Angles in degrees, distances in cells. Deterministic: the same
-   script always produces byte-identical frames. */
+/* headless: three front ends in one binary.
+ *
+ * 1) Scripted frames (the original mode):
+ *      headless <wad> <level> <script> <outdir> [width height]
+ *    Script commands, one per line (# starts a comment):
+ *      snap NAME     render the current view to <outdir>/NAME.png
+ *      turn DEG      rotate in place (positive = right turn)
+ *      face DEG      set absolute facing (0 = east, 90 = south)
+ *      fwd D         walk forward D cells (collision applies)
+ *      back D        walk backward D cells
+ *      left D        strafe left D cells
+ *      right D       strafe right D cells
+ *      pos X Y       teleport to cell coordinates X, Y
+ *    Angles in degrees, distances in cells. Deterministic: the
+ *    same script always produces byte-identical frames.
+ *
+ * 2) Solve mode: play generated levels end to end in the real
+ *    engine.
+ *      headless --solve <wad> <seed> <nlevels> [outdir]
+ *    Chains generated levels from the seed. For each level a
+ *    BFS over the verifier's own reachability (doors closed
+ *    before the key, open after it) produces a cell path
+ *    S to K to X, and the player is driven along it with real
+ *    movement and collision through game_tick. Every game
+ *    event is logged to stdout in a canonical format. With an
+ *    outdir, a start frame and a door frame are rendered per
+ *    level. Exit code 0 only if every level completes.
+ *
+ * 3) Loop test: prove damage, cooldown, healing, death and
+ *    the full solve on one fixture level.
+ *      headless --looptest <wad> <level> [outdir]
+ *    Drives onto an enemy (one hit), retreats to a medikit
+ *    (heal), returns and stands in contact until death (hits
+ *    exactly 60 ticks apart), then solves the reset level. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +39,8 @@
 #include "wad.h"
 #include "level.h"
 #include "engine.h"
+#include "game.h"
+#include "genlib.h"
 #include "img.h"
 #include "pngw.h"
 
@@ -26,7 +48,554 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-int main(int argc, char **argv)
+/* ---------------------------------------------------------------- */
+/* Event logging (canonical, diffable: no times, no addresses)     */
+/* ---------------------------------------------------------------- */
+
+typedef struct {
+    game_t *g;
+    int key_events, door_events, heal_events, damage_events;
+    int death_events, complete_events, skip_events;
+    int last_level_started;
+    int need_scene;    /* a new level was installed */
+    int door_pending;  /* a door opened since the last snap */
+} logctx;
+
+static void log_event(void *vctx, int ev, int a, int b)
+{
+    logctx *lc = (logctx *)vctx;
+    game_t *g = lc->g;
+    switch (ev) {
+    case EV_LEVEL_START:
+        printf("event LEVEL_START level=%d gen=%d w=%d h=%d wall=%s door=%s enemy=%s\n",
+               a, b, g->lv.w, g->lv.h, g->lv.wall_tex, g->lv.door_tex,
+               g->lv.enemy_sprite);
+        lc->last_level_started = a;
+        lc->need_scene = 1;
+        lc->door_pending = 0;
+        break;
+    case EV_KEY:
+        printf("event KEY level=%d\n", g->level_no);
+        lc->key_events++;
+        break;
+    case EV_DOOR_OPEN:
+        printf("event DOOR_OPEN level=%d cell=%d,%d\n", g->level_no, a, b);
+        lc->door_events++;
+        lc->door_pending = 1;
+        break;
+    case EV_HEAL:
+        printf("event HEAL health=%d\n", a);
+        lc->heal_events++;
+        break;
+    case EV_DAMAGE:
+        printf("event DAMAGE health=%d\n", a);
+        lc->damage_events++;
+        break;
+    case EV_DEATH:
+        printf("event DEATH deaths=%d\n", a);
+        lc->death_events++;
+        break;
+    case EV_LEVEL_COMPLETE:
+        printf("event LEVEL_COMPLETE level=%d\n", a);
+        lc->complete_events++;
+        break;
+    case EV_GEN_SKIP:
+        printf("event GEN_SKIP index=%d verdict=%s\n", a,
+               b == -1 ? "PARSE" : b == -2 ? "REVERIFY"
+                                           : gen_verify_name(b));
+        lc->skip_events++;
+        break;
+    default:
+        printf("event UNKNOWN %d\n", ev);
+        break;
+    }
+    fflush(stdout);
+}
+
+/* ---------------------------------------------------------------- */
+/* BFS pathfinding over the verifier's reachability                */
+/* ---------------------------------------------------------------- */
+
+typedef struct { int x, y; } cell_t;
+
+/* Find cell (tx,ty) from (sx,sy). Passable: not '#'; 'D' only
+   when door_open; 'd' always; 'E' cells only when
+   !avoid_enemies (the target itself is always allowed).
+   On success returns the path length in cells (start and
+   target included) and fills path[0..n-1]; path must hold
+   w*h entries. Returns -1 when no path exists. */
+static int bfs_path(const level *lv, int sx, int sy, int tx, int ty,
+                    int door_open, int avoid_enemies, cell_t *path)
+{
+    int W = lv->w, H = lv->h, N = W * H;
+    int *parent = (int *)malloc(sizeof(int) * (size_t)N);
+    int *queue = (int *)malloc(sizeof(int) * (size_t)N);
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DY[4] = {0, 0, 1, -1};
+    int qh = 0, qt = 0, i, found = 0;
+    if (!parent || !queue) { free(parent); free(queue); return -1; }
+    for (i = 0; i < N; i++) parent[i] = -1;
+    parent[sy * W + sx] = sy * W + sx;
+    queue[qt++] = sy * W + sx;
+    while (qh < qt && !found) {
+        int cur = queue[qh++];
+        int cx = cur % W, cy = cur / W, d;
+        if (cx == tx && cy == ty) { found = 1; break; }
+        for (d = 0; d < 4; d++) {
+            int nx = cx + DX[d], ny = cy + DY[d];
+            char c;
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+            if (parent[ny * W + nx] != -1) continue;
+            c = lv->cells[ny * W + nx];
+            if (c == '#') continue;
+            if (c == 'D' && !door_open) continue;
+            if (c == 'E' && avoid_enemies && !(nx == tx && ny == ty))
+                continue;
+            parent[ny * W + nx] = cur;
+            queue[qt++] = ny * W + nx;
+        }
+    }
+    if (parent[ty * W + tx] == -1) { free(parent); free(queue); return -1; }
+    {
+        int n = 0, cur = ty * W + tx;
+        while (cur != sy * W + sx) { n++; cur = parent[cur]; }
+        n++; /* the start cell */
+        cur = ty * W + tx;
+        for (i = n - 1; i >= 0; i--) {
+            path[i].x = cur % W;
+            path[i].y = cur / W;
+            cur = parent[cur];
+        }
+        free(parent);
+        free(queue);
+        return n;
+    }
+}
+
+static int find_cell(const level *lv, char kind, int *cx, int *cy)
+{
+    int x, y;
+    for (y = 0; y < lv->h; y++)
+        for (x = 0; x < lv->w; x++)
+            if (lv->cells[y * lv->w + x] == kind) {
+                *cx = x;
+                *cy = y;
+                return 0;
+            }
+    return -1;
+}
+
+/* ---------------------------------------------------------------- */
+/* The driver: follow a cell path with real movement               */
+/* ---------------------------------------------------------------- */
+
+enum { DRIVE_OK = 0, DRIVE_DIED = 1, DRIVE_CHANGED = 2, DRIVE_STUCK = 3 };
+
+typedef struct {
+    game_t *g;
+    logctx *lc;
+    wadfile *wad;
+    scene_t *sc;
+    image *fb;
+    const char *outdir;
+    int door_snapped_level;
+} drive_ctx;
+
+/* After each tick: rebuild the scene if a new level arrived,
+   and take the door snap once per level. */
+static void drive_hook(drive_ctx *dc)
+{
+    game_t *g = dc->g;
+    if (dc->lc->need_scene) {
+        dc->lc->need_scene = 0;
+        if (dc->outdir) {
+            scene_free(dc->sc);
+            if (scene_build(dc->wad, &g->lv, dc->sc) != 0)
+                fprintf(stderr, "solve: scene build failed\n");
+        }
+    }
+    if (dc->outdir && dc->lc->door_pending &&
+        dc->door_snapped_level != g->level_no) {
+        char path[1024];
+        dc->lc->door_pending = 0;
+        dc->door_snapped_level = g->level_no;
+        scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+        snprintf(path, sizeof(path), "%s/solve_lev%d_door.png",
+                 dc->outdir, g->level_no);
+        if (png_write(path, dc->fb) != 0)
+            fprintf(stderr, "solve: cannot write %s\n", path);
+        else
+            printf("snap %s\n", path);
+    }
+}
+
+/* Drive along path[0..n-1] (cell coordinates). The player is
+   steered center to center at walk speed through game_tick;
+   arrival at a waypoint settles the position onto the exact
+   center (a correction smaller than one tick of travel). */
+static int drive_path(drive_ctx *dc, const cell_t *path, int n,
+                      long tick_budget)
+{
+    game_t *g = dc->g;
+    int start_level = g->level_no;
+    int start_deaths = dc->lc->death_events;
+    int start_completes = dc->lc->complete_events;
+    int i;
+    long ticks = 0;
+    for (i = 0; i < n; i++) {
+        double wx = path[i].x + 0.5, wy = path[i].y + 0.5;
+        for (;;) {
+            double dx = wx - g->pl.x, dy = wy - g->pl.y;
+            double dist = sqrt(dx * dx + dy * dy);
+            double vx, vy;
+            if (dist < 0.055) {
+                g->pl.x = wx;
+                g->pl.y = wy;
+                break;
+            }
+            vx = dx / dist * 3.2;
+            vy = dy / dist * 3.2;
+            g->pl.angle = atan2(vy, vx);
+            game_tick(g, vx, vy);
+            ticks++;
+            drive_hook(dc);
+            if (dc->lc->death_events != start_deaths) return DRIVE_DIED;
+            if (dc->lc->complete_events != start_completes ||
+                g->level_no != start_level)
+                return DRIVE_CHANGED;
+            if (ticks > tick_budget) return DRIVE_STUCK;
+        }
+    }
+    return DRIVE_OK;
+}
+
+/* Solve the level the game is currently on. Returns 0 when the
+   exit fired (the game has moved on, in chain mode), 1 on
+   failure. */
+static int solve_current_level(drive_ctx *dc)
+{
+    game_t *g = dc->g;
+    int attempt;
+    for (attempt = 0; attempt < 16; attempt++) {
+        int W = g->lv.w, H = g->lv.h;
+        int sx = (int)g->pl.x, sy = (int)g->pl.y;
+        int kx, ky, xx, xy, n, rc;
+        cell_t *path = (cell_t *)malloc(sizeof(cell_t) * (size_t)(W * H));
+        if (!path) return 1;
+        if (!g->has_key) {
+            if (find_cell(&g->lv, 'K', &kx, &ky) != 0) {
+                free(path);
+                return 1;
+            }
+            n = bfs_path(&g->lv, sx, sy, kx, ky, 0, 1, path);
+            if (n < 0) n = bfs_path(&g->lv, sx, sy, kx, ky, 0, 0, path);
+            if (n < 0) { free(path); return 1; }
+            rc = drive_path(dc, path, n, 400L * n + 4000);
+            free(path);
+            path = NULL;
+            if (rc == DRIVE_CHANGED) return 0;
+            if (rc == DRIVE_STUCK) return 1;
+            continue; /* DIED or OK: replan from wherever we are */
+        }
+        if (find_cell(&g->lv, 'X', &xx, &xy) != 0) { free(path); return 1; }
+        n = bfs_path(&g->lv, (int)g->pl.x, (int)g->pl.y, xx, xy, 1, 1, path);
+        if (n < 0) n = bfs_path(&g->lv, (int)g->pl.x, (int)g->pl.y,
+                                xx, xy, 1, 0, path);
+        if (n < 0) { free(path); return 1; }
+        rc = drive_path(dc, path, n, 400L * n + 4000);
+        free(path);
+        path = NULL;
+        if (rc == DRIVE_CHANGED) return 0;
+        if (rc == DRIVE_STUCK) return 1;
+        /* DIED: has_key was reset; loop replans. OK but the exit
+           did not fire (cannot happen: the path ends on X);
+           loop and try again. */
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 2: --solve                                                 */
+/* ---------------------------------------------------------------- */
+
+static int run_solve(const char *wadpath, const char *seedstr,
+                     const char *countstr, const char *outdir)
+{
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    drive_ctx dc;
+    scene_t sc;
+    image *fb = NULL;
+    uint64_t seed;
+    int nlevels, solved = 0;
+    char *end = NULL;
+
+    seed = strtoull(seedstr, &end, 0);
+    if (end == seedstr || *end != 0) {
+        fprintf(stderr, "solve: bad seed %s\n", seedstr);
+        return 2;
+    }
+    nlevels = atoi(countstr);
+    if (nlevels < 1) {
+        fprintf(stderr, "solve: level count must be >= 1\n");
+        return 2;
+    }
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "solve: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &lc;
+    dc.wad = &wad;
+    dc.outdir = outdir;
+    if (game_init_chain(&g, seed, log_event, &lc) != 0) {
+        fprintf(stderr, "solve: could not generate level 1\n");
+        wad_free(&wad);
+        return 1;
+    }
+    if (outdir) {
+        memset(&sc, 0, sizeof(sc));
+        dc.sc = &sc;
+        if (scene_build(&wad, &g.lv, &sc) != 0) {
+            game_free(&g);
+            wad_free(&wad);
+            return 1;
+        }
+        fb = img_new(640, 400);
+        if (!fb) {
+            scene_free(&sc);
+            game_free(&g);
+            wad_free(&wad);
+            return 1;
+        }
+        dc.fb = fb;
+        lc.need_scene = 0;
+    }
+    printf("solve begin seed=%llu levels=%d\n",
+           (unsigned long long)seed, nlevels);
+    while (solved < nlevels) {
+        if (outdir) {
+            char path[1024];
+            scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
+            snprintf(path, sizeof(path), "%s/solve_lev%d_start.png",
+                     outdir, g.level_no);
+            if (png_write(path, fb) != 0) {
+                fprintf(stderr, "solve: cannot write %s\n", path);
+                img_free(fb);
+                scene_free(&sc);
+                game_free(&g);
+                wad_free(&wad);
+                return 1;
+            }
+            printf("snap %s\n", path);
+        }
+        if (solve_current_level(&dc) != 0) {
+            fprintf(stderr, "solve: FAILED on level %d\n", g.level_no);
+            if (outdir) { img_free(fb); scene_free(&sc); }
+            game_free(&g);
+            wad_free(&wad);
+            return 1;
+        }
+        solved++;
+    }
+    printf("solve summary seed=%llu levels_solved=%d deaths=%d keys=%d doors=%d skips=%d final_health=%d\n",
+           (unsigned long long)seed, solved, lc.death_events,
+           lc.key_events, lc.door_events, lc.skip_events, g.health);
+    if (outdir) { img_free(fb); scene_free(&sc); }
+    game_free(&g);
+    wad_free(&wad);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 3: --looptest                                              */
+/* ---------------------------------------------------------------- */
+
+/* Idle in place for up to max_ticks, recording the tick of
+   each damage event. Returns the tick on which a death event
+   fired, or -1. */
+static long idle_until_death(game_t *g, logctx *lc, long max_ticks,
+                             long *damage_ticks, int max_damage,
+                             int *n_damage)
+{
+    long t;
+    int seen_damage = lc->damage_events;
+    int seen_deaths = lc->death_events;
+    *n_damage = 0;
+    for (t = 0; t < max_ticks; t++) {
+        game_tick(g, 0.0, 0.0);
+        if (lc->damage_events != seen_damage) {
+            seen_damage = lc->damage_events;
+            if (*n_damage < max_damage)
+                damage_ticks[*n_damage] = t;
+            (*n_damage)++;
+        }
+        if (lc->death_events != seen_deaths) return t;
+    }
+    return -1;
+}
+
+static int run_looptest(const char *wadpath, const char *levelpath)
+{
+    wadfile wad;
+    level lv;
+    game_t g;
+    logctx lc;
+    drive_ctx dc;
+    cell_t *path;
+    int ex, ey, hx, hy, n, rc, fail = 0;
+    long damage_ticks[32];
+    int n_damage = 0;
+    long death_tick;
+
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "looptest: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    if (level_load(levelpath, &lv) != 0) { wad_free(&wad); return 1; }
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &lc;
+    dc.wad = &wad;
+    if (game_init_fixed(&g, &lv, log_event, &lc) != 0) {
+        level_free(&lv);
+        wad_free(&wad);
+        return 1;
+    }
+    level_free(&lv);
+    path = (cell_t *)malloc(sizeof(cell_t) *
+                            (size_t)(g.lv.w * g.lv.h));
+    if (!path) {
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+
+    printf("looptest begin level=%s\n", levelpath);
+
+    /* Segment A: walk onto the enemy, take exactly one hit,
+       retreat to the medikit, heal back to full. */
+    if (find_cell(&g.lv, 'E', &ex, &ey) != 0 ||
+        find_cell(&g.lv, 'H', &hx, &hy) != 0) {
+        fprintf(stderr, "looptest: level needs an E and an H cell\n");
+        free(path);
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey, 0, 0, path);
+    if (n < 0) n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey,
+                            1, 0, path);
+    if (n < 0) {
+        fprintf(stderr, "looptest: enemy unreachable\n");
+        free(path);
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    rc = drive_path(&dc, path, n, 400L * n + 4000);
+    if (rc != DRIVE_OK || lc.damage_events != 1 || g.health != 90) {
+        fprintf(stderr,
+                "looptest: segment A failed (rc=%d damage=%d health=%d, want 1 hit at 90)\n",
+                rc, lc.damage_events, g.health);
+        fail = 1;
+    } else {
+        printf("looptest segment A ok: one hit, health 90\n");
+    }
+    n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, hx, hy, 0, 0, path);
+    if (n < 0) n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, hx, hy,
+                            1, 0, path);
+    if (n < 0) {
+        fprintf(stderr, "looptest: medikit unreachable\n");
+        free(path);
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    rc = drive_path(&dc, path, n, 400L * n + 4000);
+    if (rc != DRIVE_OK || lc.heal_events != 1 || g.health != 100) {
+        fprintf(stderr,
+                "looptest: heal failed (rc=%d heal=%d health=%d, want 1 heal at 100)\n",
+                rc, lc.heal_events, g.health);
+        fail = 1;
+    } else {
+        printf("looptest heal ok: medikit restored health to 100\n");
+    }
+
+    /* Segment B: stand in contact until death. Hits must land
+       exactly one cooldown (60 ticks) apart. */
+    n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey, 0, 0, path);
+    if (n < 0) n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey,
+                            1, 0, path);
+    if (n < 0) {
+        fprintf(stderr, "looptest: enemy unreachable (B)\n");
+        free(path);
+        game_free(&g);
+        wad_free(&wad);
+        return 1;
+    }
+    rc = drive_path(&dc, path, n, 400L * n + 4000);
+    if (rc != DRIVE_OK) {
+        fprintf(stderr, "looptest: segment B drive failed rc=%d\n", rc);
+        fail = 1;
+    }
+    {
+        death_tick = idle_until_death(&g, &lc, 3000, damage_ticks, 32,
+                                      &n_damage);
+        if (death_tick < 0 || lc.death_events != 1 || g.deaths != 1 ||
+            g.health != 100) {
+            fprintf(stderr,
+                    "looptest: death failed (tick=%ld deaths=%d health=%d)\n",
+                    death_tick, lc.death_events, g.health);
+            fail = 1;
+        } else {
+            int i, spacing_ok = 1;
+            /* consecutive hits while standing in contact must
+               land exactly one cooldown apart */
+            for (i = 1; i < n_damage && i < 32; i++)
+                if (damage_ticks[i] - damage_ticks[i - 1] !=
+                    GAME_ENEMY_COOLDOWN)
+                    spacing_ok = 0;
+            printf("looptest segment B ok: death at idle tick %ld, %d hits while standing, spacing %s\n",
+                   death_tick, n_damage,
+                   spacing_ok ? "exactly 60 ticks" : "IRREGULAR");
+            if (!spacing_ok) fail = 1;
+            if ((int)g.pl.x != (int)g.lv.startx ||
+                (int)g.pl.y != (int)g.lv.starty) {
+                fprintf(stderr, "looptest: player not back at start after death\n");
+                fail = 1;
+            }
+        }
+    }
+
+    /* Segment C: solve the reset level end to end. */
+    if (solve_current_level(&dc) != 0 || !g.completed) {
+        fprintf(stderr, "looptest: fixture solve failed\n");
+        fail = 1;
+    } else {
+        printf("looptest segment C ok: fixture solved (key, door, exit)\n");
+    }
+
+    printf("looptest summary damage=%d heal=%d deaths=%d keys=%d doors=%d result=%s\n",
+           lc.damage_events, lc.heal_events, lc.death_events,
+           lc.key_events, lc.door_events, fail ? "FAIL" : "PASS");
+    free(path);
+    game_free(&g);
+    wad_free(&wad);
+    return fail ? 1 : 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 1: scripted frames (original behavior)                     */
+/* ---------------------------------------------------------------- */
+
+static int run_script(int argc, char **argv)
 {
     wadfile wad;
     level lv;
@@ -39,6 +608,8 @@ int main(int argc, char **argv)
 
     if (argc < 5) {
         fprintf(stderr, "usage: headless <wad> <level> <script> <outdir> [w h]\n");
+        fprintf(stderr, "       headless --solve <wad> <seed> <nlevels> [outdir]\n");
+        fprintf(stderr, "       headless --looptest <wad> <level>\n");
         return 2;
     }
     if (argc >= 7) { W = atoi(argv[5]); H = atoi(argv[6]); }
@@ -51,19 +622,33 @@ int main(int argc, char **argv)
         fprintf(stderr, "headless: cannot load WAD %s\n", argv[1]);
         return 1;
     }
-    if (level_load(argv[2], &lv) != 0) return 1;
-    if (scene_build(&wad, &lv, &sc) != 0) return 1;
+    if (level_load(argv[2], &lv) != 0) { wad_free(&wad); return 1; }
+    if (scene_build(&wad, &lv, &sc) != 0) {
+        level_free(&lv);
+        wad_free(&wad);
+        return 1;
+    }
 
     pl.x = lv.startx;
     pl.y = lv.starty;
     pl.angle = 0.0; /* east */
 
     fb = img_new(W, H);
-    if (!fb) { fprintf(stderr, "headless: out of memory\n"); return 1; }
+    if (!fb) {
+        fprintf(stderr, "headless: out of memory\n");
+        scene_free(&sc);
+        level_free(&lv);
+        wad_free(&wad);
+        return 1;
+    }
 
     sf = fopen(argv[3], "r");
     if (!sf) {
         fprintf(stderr, "headless: cannot open script %s\n", argv[3]);
+        img_free(fb);
+        scene_free(&sc);
+        level_free(&lv);
+        wad_free(&wad);
         return 1;
     }
     while (fgets(line, sizeof(line), sf)) {
@@ -80,6 +665,11 @@ int main(int argc, char **argv)
             snprintf(path, sizeof(path), "%s/%s.png", argv[4], arg);
             if (png_write(path, fb) != 0) {
                 fprintf(stderr, "headless: cannot write %s\n", path);
+                fclose(sf);
+                img_free(fb);
+                scene_free(&sc);
+                level_free(&lv);
+                wad_free(&wad);
                 return 1;
             }
             printf("snap %s (pos %.2f %.2f angle %.1f)\n", path, pl.x, pl.y,
@@ -109,4 +699,24 @@ int main(int argc, char **argv)
     level_free(&lv);
     wad_free(&wad);
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "--solve") == 0) {
+        if (argc < 5) {
+            fprintf(stderr, "usage: headless --solve <wad> <seed> <nlevels> [outdir]\n");
+            return 2;
+        }
+        return run_solve(argv[2], argv[3], argv[4],
+                         argc >= 6 ? argv[5] : NULL);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--looptest") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --looptest <wad> <level>\n");
+            return 2;
+        }
+        return run_looptest(argv[2], argv[3]);
+    }
+    return run_script(argc, argv);
 }

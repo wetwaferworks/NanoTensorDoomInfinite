@@ -185,6 +185,8 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
         double ddy = rdy == 0 ? 1e30 : fabs(1.0 / rdy);
         int stepx, stepy, side = 0, hit = 0, guard = 0;
         double sdx, sdy, perp;
+        double doorperp = -1.0; /* nearest opened door crossed */
+        int doorside = 0;
         char cell = '#';
         const doom_tex *tex;
         int lineh, y0, y1, levelshade;
@@ -203,6 +205,12 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             else           { sdy += ddy; mapy += stepy; side = 1; }
             cell = level_at(lv, mapx, mapy);
             if (cell == '#' || cell == 'D') hit = 1;
+            else if (cell == 'd' && doorperp < 0.0) {
+                /* Remember the first opened door this ray passes
+                   through; its raised leaf is drawn below. */
+                doorperp = side == 0 ? sdx - ddx : sdy - ddy;
+                doorside = side;
+            }
             if (++guard > 8192) { cell = '#'; hit = 1; }
         }
         perp = side == 0 ? sdx - ddx : sdy - ddy;
@@ -245,6 +253,47 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
                 }
             }
         }
+
+        /* Opened door crossed by this ray: draw the raised leaf,
+           the top quarter of the door texture hanging at the top
+           of the doorway, over whatever wall stands behind it.
+           (Sprites between the door plane and that wall can
+           overdraw the leaf; a rare, physically plausible
+           overlap, accepted in this prototype.) */
+        if (doorperp > 0.0) {
+            const doom_tex *dtex = &sc->door;
+            double dperp = doorperp < 1e-6 ? 1e-6 : doorperp;
+            int dlineh = (int)(H / dperp);
+            if (dlineh > 0) {
+                int dy0 = H / 2 - dlineh / 2;
+                int band = dlineh / 4;
+                double dwallx = doorside == 0 ? pl->y + dperp * rdy
+                                              : pl->x + dperp * rdx;
+                int dtexx, dshade, dys, dye;
+                double dstep, dtexpos;
+                dwallx -= floor(dwallx);
+                dtexx = (int)(dwallx * dtex->w);
+                if (doorside == 0 && rdx > 0) dtexx = dtex->w - dtexx - 1;
+                if (doorside == 1 && rdy < 0) dtexx = dtex->w - dtexx - 1;
+                if (dtexx < 0) dtexx = 0;
+                if (dtexx >= dtex->w) dtexx = dtex->w - 1;
+                dshade = (int)(dperp * 3.0) + (doorside == 1 ? 5 : 0);
+                if (dshade > 31) dshade = 31;
+                dstep = (double)dtex->h / (double)dlineh;
+                dys = dy0 < 0 ? 0 : dy0;
+                dye = dy0 + band > H ? H : dy0 + band;
+                dtexpos = (dys - dy0) * dstep;
+                for (y = dys; y < dye; y++) {
+                    int dtexy = (int)dtexpos % dtex->h;
+                    unsigned char c, rgb[3];
+                    if (dtexy < 0) dtexy += dtex->h;
+                    c = dtex->idx[dtexy * dtex->w + dtexx];
+                    wad_shade(wad, dshade, c, rgb);
+                    img_put(fb, x, y, rgb[0], rgb[1], rgb[2]);
+                    dtexpos += dstep;
+                }
+            }
+        }
     }
 
     /* Sprites: billboards, farthest first, per column depth test. */
@@ -254,8 +303,10 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             int i, n = 0;
             double invdet;
             for (i = 0; i < lv->nents; i++) {
-                double dx = lv->ents[i].x - pl->x;
-                double dy = lv->ents[i].y - pl->y;
+                double dx, dy;
+                if (lv->ents[i].taken) continue; /* consumed pickup */
+                dx = lv->ents[i].x - pl->x;
+                dy = lv->ents[i].y - pl->y;
                 jobs[n].ent = &lv->ents[i];
                 jobs[n].dist2 = dx * dx + dy * dy;
                 n++;

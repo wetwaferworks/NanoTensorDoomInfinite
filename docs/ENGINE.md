@@ -62,6 +62,11 @@ Project status, stated plainly (December 4, 2026):
 - The encoding, the verifier, the procedural generator, both
   renderers, and the playable prototype are built, tested, and
   code reviewed. Results are in the companion documents.
+- The prototype's gameplay loop is complete and endless: key
+  and door, pickups and health, contact damage, death and
+  reset, and level chaining through the generator, with a
+  headless solve mode that proves the loop in the engine
+  (section 7).
 - The model probe has run. Zero-shot, Glimmer began producing the
   level format correctly and then hit the generation token cap, so
   the one completed sample is a format-correct fragment, not a
@@ -239,10 +244,16 @@ samples. A sample can carry several:
 
 ## 5. The procedural generator
 
-`gen/doom_gen.c`. Pure C, libc only, no floating point, no
-`rand()`, no time seeds. This is the generator that works today,
-and the machine that can manufacture verified training data for
-the model tomorrow.
+`gen/`: the core lives in `genlib.c` and `genlib.h` (PRNG,
+construction, verification gate, palette tables), with
+`doom_gen.c` as the batch command line over it. Pure C, libc
+only, no floating point, no `rand()`, no time seeds. This is
+the generator that works today, and the machine that can
+manufacture verified training data for the model tomorrow. The
+game links the same library and calls it at run time for the
+next level (section 7), with the same stream discipline, so a
+level produced in game is byte-identical to the same (seed,
+index) produced by the batch tool.
 
 ### The guarantee
 
@@ -320,7 +331,7 @@ Two independent checks stand between an attempt and a file:
 ### Usage and measured results
 
 ```
-cc -O2 -std=gnu11 -o doom_gen doom_gen.c
+cc -O2 -std=gnu11 -o doom_gen doom_gen.c genlib.c
 ./doom_gen --seed 1337 --count 24 --outdir levels
 ./doom_gen --seed 42 --count 1 --size 16x16 --outdir levels
 ```
@@ -426,10 +437,11 @@ runtime. SDL2 is used only by the interactive front end.
 | File | Role |
 |------|------|
 | `src/wad.c`, `src/wad.h` | WAD reader: directory lookup, PLAYPAL, COLORMAP, Doom picture (patch) decoding, TEXTURE1/PNAMES texture compositing, flat color averaging |
-| `src/level.c`, `src/level.h` | Grid level loader with the optional `@wall` / `@door` / `@enemy` palette header |
+| `src/level.c`, `src/level.h` | Grid level loader (file and in-memory) with the optional `@wall` / `@door` / `@enemy` palette header |
 | `src/engine.c`, `src/engine.h` | Scene build, DDA texture-mapped raycaster with COLORMAP distance shading, billboard sprites with per-column depth occlusion, player movement with circle collision |
-| `src/headless.c` | Scripted front end: reads a movement script, writes PNG frames |
-| `src/sdl_main.c` | Interactive front end: SDL2 window, keyboard walking |
+| `src/game.c`, `src/game.h` | The gameplay loop: fixed-step ticks, key and door logic, pickups, contact damage with per-enemy cooldowns, death and reset, exit handling, endless chaining through the generator library |
+| `src/headless.c` | Three front ends in one: scripted frames, `--solve` (BFS-driven end-to-end play of generated level chains), `--looptest` (damage, heal, death and solve proof on a fixture) |
+| `src/sdl_main.c` | Interactive front end: SDL2 window, keyboard walking, fixed-step accumulator, framebuffer HUD |
 | `src/wadtool.c` | WAD inspection tool: info, texture/flat/sprite listings, texture and picture decoding tests to PNG |
 | `src/pngw.c`, `src/img.c` | Self-contained PNG writer and RGB framebuffer |
 
@@ -528,11 +540,50 @@ running); circle collision with radius 0.2 cells, axis separated
 so the player slides along walls. Collision tests the
 destination box only, and out-of-bounds cells are solid, so the
 player cannot leave the grid or tunnel at walk speeds (maximum
-step per substep is about 0.013 cells). Doors are solid in this
-prototype: the locked door is scenery and a wall for movement
-until an unlock pass adds key logic. The verifier's solvability
-rules already carry the key and door relationship; the game
-does not open the door yet.
+step per substep is about 0.013 cells).
+
+### The gameplay loop
+
+On top of movement sits the game (`src/game.c`), advancing in
+fixed steps of 1/60 s. No wall clock and no randomness anywhere
+in the loop; all timing is in ticks.
+
+- Walking onto the key cell picks up the key. A locked door
+  blocks movement until then; with the key, moving into the
+  door opens it, permanently for that level. An opened door
+  renders as a raised leaf: the top quarter of the door texture
+  hanging at the top of the doorway, open passage beneath.
+- Health starts at 100 and persists across levels. A medikit
+  restores 25, up to 100, and is consumed only when it would
+  actually heal (at full health the player walks past and
+  leaves it, the classic rule).
+- Enemies are static sprites, but contact (centers within 0.5
+  cells) deals 10 damage, with a per-enemy cooldown of 60
+  ticks: one hit per second from the same enemy, exactly.
+- Death restores health to 100, resets the current level to
+  its pristine state, and is counted.
+- Stepping onto the exit completes the level. In seed mode
+  (`doom_sdl <wad> --seed N`) the game generates the next level
+  from the next generator index, through the same genlib core
+  and stream discipline as the batch tool, re-verifies the
+  parsed grid with the strict verifier before play, and goes
+  on forever. A candidate that somehow failed verification
+  would be skipped and logged, never played.
+
+The SDL2 front end runs the game under a fixed-step
+accumulator (the game only ever sees 1/60 s ticks, however the
+frames arrive) and draws a HUD into the framebuffer: health
+bar and number, key indicator, level number, death count, all
+in a tiny built-in 3x5 glyph font. Game events print to stdout
+in a canonical format.
+
+The headless front end can also play: `--solve` chains
+generated levels from a seed, driving the player along BFS
+paths computed from the verifier's own reachability (doors
+closed before the key, open after it) with real movement and
+collision, logging every event; `--looptest` runs a damage,
+heal, death and solve ordeal on a fixture level. Both are test
+instruments, and both run in the verification below.
 
 Interactive controls (SDL2 front end): W/S or Up/Down walk, A/D
 strafe, Left/Right arrows or Q/E turn, Shift runs, Esc quits.
@@ -582,6 +633,31 @@ record, including the review's eleven findings, is in
   wrong band. It affected the edge columns of seven of the
   thirteen fixture frames. Fixed, and every frame re-rendered
   and re-verified afterwards.
+
+Phase A (the gameplay loop, later the same day; the full record
+is in `proto/PROTO.md`):
+
+- The loop test proves the rules in the engine: one enemy hit,
+  a medikit heal, death after ten hits with consecutive hits
+  exactly 60 ticks apart (the cooldown made visible), reset,
+  and a full solve of the fixture (key, door, exit).
+- Solve mode chained 3 generated levels on one seed and 10 on
+  another, every level completed through the real movement and
+  collision code, with event logs byte-identical across
+  repeated runs and frames byte-identical too.
+- The generator core was extracted into `gen/genlib.c` so the
+  game can call it; the rebuilt batch tool regenerates the
+  shipped 24-level batch byte for byte, and the standalone
+  verifier still agrees 200 of 200 on the stress batch.
+- The thirteen fixture frames are byte-identical before and
+  after the Phase A changes (the scripted front end does not
+  run the game loop, so its doors stay shut).
+- Sanitizers clean across the loop test, solve mode, both SDL
+  modes, and the malformed battery, after a review whose main
+  find was a WAD leak (about 28 MB) on level-load failure
+  paths, since fixed; the publish verification caught one
+  more of the same class on the solve mode's frame-write
+  failure path, also fixed and added to the battery.
 
 ## 8. The Glimmer connection
 
@@ -698,13 +774,15 @@ property of one part:
   training goal, not a present fact. Everything playable in
   this repository today comes from the procedural generator or
   the hand-made fixtures.
-- **Doors do not open.** In the prototype, `D` cells are solid
-  and textured as doors. Key pickup and door opening are the
-  obvious next game-logic step; the level semantics and the
-  verifier already carry the key and door relationship.
-- **Enemies are static sprites.** One front frame (`A1`), no
-  rotations, no animation, no AI, no combat. The keycard and
-  medikit sprites share the same single-frame treatment.
+- **Doors open, instantly and permanently.** There is no
+  opening animation, no closing, and the key is not consumed:
+  one key opens every door in a level, matching the verifier's
+  semantics. The raised-leaf render is a static band.
+- **Enemies are static sprites that hurt on contact.** One
+  front frame (`A1`), no rotations, no animation, no AI. They
+  deal contact damage on a fixed cooldown, but the player has
+  no weapon and cannot fight back. The keycard and medikit
+  sprites share the same single-frame treatment.
 - **The exit cell has no 3D marker yet.** `X` is plain floor in
   the render.
 - **Floors and ceilings are flat colors** averaged from real
@@ -726,9 +804,10 @@ property of one part:
   texture vertical alignment treats every texture as full wall
   height, so short textures stretch. The shipped defaults use
   128-tall textures, where this is exact.
-- **The prototype has no sound, no saving, no menus.** It is a
-  walk-around prototype: the pipeline from selected art to a
-  playable view is the deliverable.
+- **The prototype has no sound, no saving, no menus.** The
+  gameplay loop is complete (key, door, pickups, damage,
+  death, exit, endless next level), and the presentation
+  layer around it is still minimal.
 - **The SDL2 front end has not been compiled against the
   official SDL2 SDK headers on the originating bench** (the
   development package could not be fetched there). It was
@@ -775,7 +854,7 @@ cc -O2 -std=gnu11 -o doom_verify doom_verify.c
 
 ```
 cd gen
-cc -O2 -std=gnu11 -o doom_gen doom_gen.c
+cc -O2 -std=gnu11 -o doom_gen doom_gen.c genlib.c
 ./doom_gen --seed 42 --count 10 --outdir my_levels
 cd ..
 ./doom_verify gen/my_levels/gen_s42_i000_10x10.txt   # PASS
@@ -819,8 +898,18 @@ make doom_sdl
 ./doom_sdl assets/freedoom2.wad levels/level1.txt
 ```
 
+Or skip the file and play endless generated levels, chained
+and verified in the game itself:
+
+```
+./doom_sdl assets/freedoom2.wad --seed 1337
+```
+
 Walk with W/S, strafe with A/D, turn with the arrow keys or
-Q/E, hold Shift to run, Esc to quit. Try a generated level by
+Q/E, hold Shift to run, Esc to quit. Get the key, push into
+the door to open it, mind the enemies (contact hurts), watch
+your health on the HUD, and step on the exit for the next
+level. Try a generated level by
 pointing the same command at any file from `gen/levels/` (the
 generator already wrote its palette header), or write your own
 level in the encoding from `ENCODING.md`, give it `@wall`,
@@ -828,10 +917,11 @@ level in the encoding from `ENCODING.md`, give it `@wall`,
 from the WAD, verify it, and walk it.
 
 Windows (MinGW): the headless tools build with any MinGW gcc
-and no libraries:
+and no libraries (the game module links the generator library
+from `..\gen`):
 
 ```
-gcc -O2 -std=gnu11 -o headless.exe src\headless.c src\wad.c src\level.c src\engine.c src\img.c src\pngw.c -lm
+gcc -O2 -std=gnu11 -I..\gen -o headless.exe src\headless.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lm
 gcc -O2 -std=gnu11 -o wadtool.exe  src\wadtool.c  src\wad.c src\img.c src\pngw.c -lm
 ```
 
@@ -840,13 +930,14 @@ For the interactive build, install MSYS2, then
 from libsdl.org), then:
 
 ```
-gcc -O2 -std=gnu11 -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\img.c src\pngw.c -lmingw32 -lSDL2main -lSDL2 -lm
+gcc -O2 -std=gnu11 -I..\gen -o doom_sdl.exe src\sdl_main.c src\wad.c src\level.c src\engine.c src\game.c src\img.c src\pngw.c ..\gen\genlib.c -lmingw32 -lSDL2main -lSDL2 -lm
 ```
 
 Put `SDL2.dll` next to `doom_sdl.exe`, then:
 
 ```
 doom_sdl.exe assets\freedoom2.wad levels\level1.txt
+doom_sdl.exe assets\freedoom2.wad --seed 1337
 ```
 
 One Windows note for the generator: its `mkdir` is POSIX, so on

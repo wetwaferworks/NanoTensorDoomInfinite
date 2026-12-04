@@ -115,10 +115,20 @@ exit be reached without the key.
 ## Usage
 
 ```
-cc -O2 -std=gnu11 -o doom_gen doom_gen.c
+cc -O2 -std=gnu11 -o doom_gen doom_gen.c genlib.c
 ./doom_gen --seed 1337 --count 24 --outdir levels
 ./doom_gen --seed 42 --count 1 --size 16x16 --outdir levels
 ```
+
+The generator core (PRNG, construction, verification gate,
+palette tables) lives in `genlib.c` and `genlib.h` since the
+Phase A build: `doom_gen.c` is the batch command line over it,
+and the game itself calls the same `gen_produce()` to
+manufacture the next level at run time, with the same stream
+discipline, so a level produced in game is byte-identical to
+the same (seed, index) produced here. The extraction was
+mechanical and was proven by regenerating the shipped batch
+byte for byte.
 
 Files are named `gen_s<seed>_i<index>_<W>x<H>.txt` in the
 output directory. The batch report (produced count, attempts,
@@ -278,7 +288,10 @@ Checked and found sound, no change:
 ```
 gen/
   GEN.md            this file
-  doom_gen.c        the generator (verifier logic included)
+  doom_gen.c        the batch command line front end
+  genlib.c, genlib.h
+                    the generator core (PRNG, construction,
+                    verifier logic, palettes), shared with the game
   doom_gen          built binary (Linux x86-64)
   headless          prototype headless renderer, built from ../proto/src/
   batch_run.log     stdout of the deliverable batch run
