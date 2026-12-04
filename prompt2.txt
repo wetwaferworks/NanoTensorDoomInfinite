@@ -1,0 +1,17 @@
+Text Doom levels. Each level is a 10x10 grid of characters.
+Symbols: # wall, . floor, S player start, X exit, K key, D locked door opened by the key, E enemy, H health pack.
+A good level has one S, one X, one or more K and D. Reach the key first without passing a locked door, then pass the door to reach the exit.
+
+Level:
+##########
+#S.......#
+#........#
+#..K.....#
+########D#
+#........#
+#....E...#
+#..H...X.#
+#........#
+##########
+
+Another level:

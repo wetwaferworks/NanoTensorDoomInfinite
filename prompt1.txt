@@ -1,0 +1,17 @@
+Doom level format. A level is 10 rows of 10 characters.
+Legend: #=wall .=floor S=start X=exit K=key D=locked door (needs the key) E=enemy H=health
+Rules: exactly one S and one X, at least one K and one D. The key must be reachable from S without crossing D. The exit must be reachable from S through D after getting the key.
+
+Example level:
+##########
+#S...#...#
+#....#.#.#
+#.K..D..X#
+#....#...#
+#.#..#.#.#
+#.E..#...#
+#..H.#...#
+#....#...#
+##########
+
+New level:
