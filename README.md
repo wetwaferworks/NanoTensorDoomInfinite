@@ -164,7 +164,7 @@ the Freedoom assets, is in the repository.
 
    ```
    pacman -Syu
-   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 git make
+   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-pkg-config git make
    ```
 
 3. Clone and build (from the `proto` directory; the game also
