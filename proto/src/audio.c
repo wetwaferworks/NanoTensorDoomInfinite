@@ -2,6 +2,7 @@
    Pure C, libc + libm + C11 atomics for the three cross-thread
    hand-offs (the track request, the effect queue, the ring);
    no other synchronization anywhere, and no lock at all. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -9,6 +10,15 @@
 #include "song.h"
 #include "genmidi.h"
 #include "opl.h"
+
+/* Diagnostics (see audio.h): enabled once, at audio_init, by
+   the DOOM_AUDIO_DEBUG environment variable; stderr only, and
+   only from the audio thread and setup, never from the sim's
+   atomic calls. Off by default, and when off the module's
+   behavior and output are exactly as before. */
+static int g_audio_debug = 0;
+#define ADBG(...) do { if (g_audio_debug) { \
+    fprintf(stderr, __VA_ARGS__); fflush(stderr); } } while (0)
 
 /* The Doom II music rotation, in map order. Level N starts at
    slot (N-1) mod 32 and walks forward to the first lump the
@@ -64,6 +74,11 @@ struct audio_engine {
     opl_stream *stream;
     char cur_track[16];
     sfx_voice voices[SFX_VOICES];
+    /* debug: rendered-peak watch for the current track's
+       first second (audio thread only, debug flag only) */
+    long dbg_frames;
+    int dbg_peak;
+    int dbg_reported;
 
     /* the ring: producer writes, consumer reads, indices are
        monotonic frame counters; the slot is index mod capacity */
@@ -84,14 +99,24 @@ static void sfx_load(audio_engine *e, int id, const char *lumpname)
     const unsigned char *d;
     sfx_sample *s = &e->sfx[id];
     idx = wad_find(e->wad, lumpname);
-    if (idx < 0) return;
+    if (idx < 0) {
+        ADBG("audio: sfx %s: lump not found\n", lumpname);
+        return;
+    }
     d = wad_lump(e->wad, idx, &sz);
     /* DMX format: u16 format (3), u16 rate, u32 count, then the
        samples. The first and last 16 samples of a DMX lump are
        alignment padding of near-zero bytes; playing them is a
        few inaudible milliseconds, so they are kept as-is. */
-    if (!d || sz < 8) return;
-    if (d[0] != 3 || d[1] != 0) return;
+    if (!d || sz < 8) {
+        ADBG("audio: sfx %s: lump too small (%d bytes)\n", lumpname, sz);
+        return;
+    }
+    if (d[0] != 3 || d[1] != 0) {
+        ADBG("audio: sfx %s: not a DMX sample (format %d)\n",
+             lumpname, d[0] | (d[1] << 8));
+        return;
+    }
     s->rate = d[2] | (d[3] << 8);
     s->count = (long)(d[4] | (d[5] << 8) | (d[6] << 16) |
                       ((long)d[7] << 24));
@@ -101,6 +126,8 @@ static void sfx_load(audio_engine *e, int id, const char *lumpname)
     if (!s->data) return;
     memcpy(s->data, d + 8, (size_t)s->count);
     s->ok = 1;
+    ADBG("audio: sfx %s: %ld samples at %d Hz\n",
+         lumpname, s->count, s->rate);
 }
 
 audio_engine *audio_init(const wadfile *wad)
@@ -111,11 +138,19 @@ audio_engine *audio_init(const wadfile *wad)
     e = (audio_engine *)calloc(1, sizeof(audio_engine));
     if (!e) return NULL;
     e->wad = wad;
+    if (getenv("DOOM_AUDIO_DEBUG")) g_audio_debug = 1;
     idx = wad_find(wad, "GENMIDI");
     if (idx >= 0) {
         d = wad_lump(wad, idx, &sz);
-        if (!d || gm_load(d, sz, &e->bank) != 0) gm_fallback(&e->bank);
+        if (!d || gm_load(d, sz, &e->bank) != 0) {
+            ADBG("audio: GENMIDI lump (%d bytes) did not parse;"
+                 " fallback bank\n", sz);
+            gm_fallback(&e->bank);
+        } else {
+            ADBG("audio: GENMIDI bank loaded from WAD (%d bytes)\n", sz);
+        }
     } else {
+        ADBG("audio: no GENMIDI lump; fallback bank\n");
         gm_fallback(&e->bank);
     }
     sfx_load(e, AUDIO_SFX_PISTOL, "DSPISTOL");
@@ -205,6 +240,8 @@ static void track_apply(audio_engine *e, int level_no)
     e->cur_track[0] = 0;
     if (level_no < 1) level_no = 1;
     start = (level_no - 1) % 32;
+    ADBG("audio: track request: level %d, rotation starts at %s\n",
+         level_no, TRACKS[start]);
     for (k = 0; k < 32; k++) {
         const char *name = TRACKS[(start + k) % 32];
         int idx = wad_find(e->wad, name);
@@ -212,24 +249,53 @@ static void track_apply(audio_engine *e, int level_no)
         const unsigned char *d;
         char err[128];
         song s;
-        if (idx < 0) continue;
+        if (idx < 0) {
+            ADBG("audio:   %s: not in WAD\n", name);
+            continue;
+        }
         d = wad_lump(e->wad, idx, &sz);
-        if (!d || sz < 4) continue;
+        if (!d || sz < 4) {
+            ADBG("audio:   %s: lump unreadable (%d bytes)\n", name, sz);
+            continue;
+        }
         if (memcmp(d, "MUS\x1a", 4) == 0) {
-            if (mus_load(d, sz, &s, err, (int)sizeof err) != 0) continue;
+            if (mus_load(d, sz, &s, err, (int)sizeof err) != 0) {
+                ADBG("audio:   %s: %d bytes, MUS parse failed: %s\n",
+                     name, sz, err);
+                continue;
+            }
         } else if (memcmp(d, "MThd", 4) == 0) {
-            if (midi_load(d, sz, &s, err, (int)sizeof err) != 0) continue;
+            if (midi_load(d, sz, &s, err, (int)sizeof err) != 0) {
+                ADBG("audio:   %s: %d bytes, MIDI parse failed: %s\n",
+                     name, sz, err);
+                continue;
+            }
         } else {
+            ADBG("audio:   %s: %d bytes, unknown magic %02x %02x %02x %02x\n",
+                 name, sz, d[0], d[1], d[2], d[3]);
             continue;
         }
         e->cur_song = s;
         e->have_song = 1;
         e->stream = opl_stream_open(&e->cur_song, &e->bank, AUDIO_SR);
-        if (!e->stream) { song_free(&e->cur_song); e->have_song = 0; continue; }
+        if (!e->stream) {
+            ADBG("audio:   %s: parsed (%d events) but the stream"
+                 " would not open\n", name, s.nev);
+            song_free(&e->cur_song); e->have_song = 0; continue;
+        }
         strncpy(e->cur_track, name, sizeof(e->cur_track) - 1);
         e->cur_track[sizeof(e->cur_track) - 1] = 0;
+        e->dbg_frames = 0;
+        e->dbg_peak = 0;
+        e->dbg_reported = 0;
+        ADBG("audio:   %s: %d bytes, parsed %d events, stream open,"
+             " %ld frames (%.1f s)\n",
+             name, sz, s.nev, opl_stream_total(e->stream),
+             (double)opl_stream_total(e->stream) / (double)AUDIO_SR);
         return;
     }
+    ADBG("audio: track request: level %d: NO playable lump in the"
+         " whole rotation; this level is silent\n", level_no);
     /* no playable lump: this level is silent (documented) */
 }
 
@@ -300,7 +366,15 @@ long audio_produce(audio_engine *e)
 
     w = atomic_load_explicit(&e->ring_w, memory_order_relaxed);
     r = atomic_load_explicit(&e->ring_r, memory_order_acquire);
-    space = AUDIO_RING_FRAMES - (w - r);
+    /* The lead bound (see audio.h): never render more than
+       AUDIO_LEAD_FRAMES ahead of the consumer. An effect is
+       mixed at the write position, so this bound is what sets
+       the effect latency; the ring's capacity only has to
+       exceed it. */
+    space = AUDIO_LEAD_FRAMES - (w - r);
+    if (space <= 0) return 0;
+    if (space > AUDIO_RING_FRAMES - (w - r))
+        space = AUDIO_RING_FRAMES - (w - r);
     if (space <= 0) return 0;
     want = space < PRODUCE_CHUNK ? space : PRODUCE_CHUNK;
 
@@ -326,6 +400,28 @@ long audio_produce(audio_engine *e)
         }
     }
     for (; n < want; n++) { chunk[n * 2] = 0; chunk[n * 2 + 1] = 0; }
+
+    /* debug: watch the music itself (the stream-filled frames,
+       before effects and gain) for the track's first second,
+       then report its peak once. This separates "the stream
+       renders silence" from "the stream renders and the output
+       side loses it" in a debug transcript. */
+    if (g_audio_debug && e->stream && !e->dbg_reported) {
+        long j;
+        for (j = 0; j < n * 2; j++) {
+            int v = chunk[j];
+            if (v < 0) v = -v;
+            if (v > e->dbg_peak) e->dbg_peak = v;
+        }
+        e->dbg_frames += n;
+        if (e->dbg_frames >= AUDIO_SR) {
+            e->dbg_reported = 1;
+            ADBG("audio: track %s: first second rendered peak %d"
+                 " (%.1f%% of full scale)\n",
+                 e->cur_track, e->dbg_peak,
+                 100.0 * (double)e->dbg_peak / 32768.0);
+        }
+    }
 
     /* effects over the music, then the master gain */
     for (i = 0; i < want; i++) {

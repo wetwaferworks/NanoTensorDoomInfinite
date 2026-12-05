@@ -18,11 +18,34 @@
  *     watches the track counter, parses the level's song from
  *     the WAD itself, renders music and effects into a
  *     lock-free single-producer/single-consumer ring buffer,
- *     and idles when the ring is full.
+ *     and idles when it has rendered as far ahead as it is
+ *     allowed to (see the lead bound below).
  *   - The output side (waveOut on Windows, a drain loop in the
  *     headless audio test) consumes the ring. When it asks for
  *     more than the ring holds, it gets what there is plus
  *     silence, and an underrun is counted, never waited out.
+ *
+ * THE LEAD BOUND (the Dec 4 audio fix round): the producer may
+ * render at most AUDIO_LEAD_FRAMES frames ahead of the
+ * consumer's read position. An effect is mixed at the
+ * producer's write position, so its latency is the rendered-
+ * ahead distance plus whatever the output side has queued.
+ * The first shipped build let the producer fill the whole
+ * 65,536-frame ring (about 1.49 s at 44.1 kHz) and JD measured
+ * about a second of pistol latency on real hardware: the
+ * effect was being mixed up to a second and a half into the
+ * listener's future. The budget now, worst case, in frames at
+ * 44100 Hz: lead 1024 (23 ms) + the Win32 output queue of
+ * 3 x 1024 (70 ms) = 4096 frames, about 93 ms, plus whatever
+ * the OS audio stack itself adds. The ring's capacity stays
+ * 65,536 frames; the bound, not the capacity, is the policy.
+ *
+ * DIAGNOSTICS: with the environment variable DOOM_AUDIO_DEBUG
+ * set, the module logs to stderr: what audio_init found in
+ * the WAD (GENMIDI, effect samples), and for every track
+ * request each lump tried (name, size, magic, parse result)
+ * and the first second's rendered peak of the chosen track.
+ * Off by default; the log never touches the game's event log.
  *   Nothing in the game core knows this module exists: the
  *   front ends hook it to the same event callback that prints
  *   the log, and the battery proves the point (event logs with
@@ -53,7 +76,12 @@
 #include "wad.h"
 
 #define AUDIO_SR 44100
-#define AUDIO_RING_FRAMES 65536 /* ~1.49 s of stereo audio */
+#define AUDIO_RING_FRAMES 65536 /* ring capacity (power of two) */
+/* How far ahead of the consumer the producer may render. An
+   effect mixed at the write position is heard after this many
+   frames plus the output side's queue: see the lead bound in
+   the contract above. 1024 frames is about 23 ms. */
+#define AUDIO_LEAD_FRAMES 1024
 
 enum {
     AUDIO_SFX_PISTOL = 0,
@@ -89,10 +117,12 @@ int  audio_volume(const audio_engine *e);
 
 /* One producer pass: apply any pending track request (parse
    and open the stream here, on this thread), start any queued
-   effects, and render into the ring until it is full or one
-   chunk (4096 frames) has been produced. Returns the number
-   of frames rendered this pass; 0 means the ring was already
-   full (the caller should sleep briefly). */
+   effects, and render into the ring until the lead bound
+   (AUDIO_LEAD_FRAMES ahead of the consumer) or one chunk
+   (4096 frames) has been produced. Returns the number of
+   frames rendered this pass; 0 means the producer is already
+   as far ahead as it may go (the caller should sleep
+   briefly). */
 long audio_produce(audio_engine *e);
 
 /* --- consumer calls (the output side) --- */

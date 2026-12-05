@@ -1603,6 +1603,141 @@ not the evidence; the flow check is.
   whose WAD carries no lump from the rotation is silent for
   that level.
 
+## Audio fix round: the late pistol and the missing music (Dec 4, 2026, late night)
+
+JD's first native playtest of the P2 + P3 build (stamp
+49B3228), on his own PC with his own DOOM2.WAD, produced the
+project's first native audio data. Two issues, both taken as
+gold:
+
+### Issue 2 first, because it is convicted: effect latency
+
+JD's ear: about a second between the click and the pistol.
+The mechanism is arithmetic, not mystery. An effect is mixed
+at the producer's write position in the ring, and the first
+build let the producer fill the whole ring: 65,536 frames at
+44,100 Hz is 1.49 s of rendered-ahead audio, so a shot could
+be mixed up to a second and a half into the listener's
+future. Behind it sat the output queue, 4 waveOut buffers of
+2048 frames, another 186 ms. Worst case about 1.67 s; JD
+heard about one. Convicted by the numbers and the ear
+together.
+
+The fix bounds the distance between the write position and
+the playhead at both ends:
+
+- The producer may now render at most AUDIO_LEAD_FRAMES
+  (1024 frames, about 23 ms) ahead of the consumer's read
+  position (`audio_produce` returns 0 at the bound; the
+  ring's 65,536-frame capacity stays, as a reservoir the
+  policy never fills).
+- The Win32 output queue is 3 buffers of 1024 frames
+  (about 70 ms worst case). The main loop refills finished
+  buffers every iteration (about a millisecond), so the
+  short queue stays fed.
+
+New worst-case effect latency, by construction:
+1024 + 3 x 1024 = 4096 frames = about 93 ms, plus whatever
+the OS audio stack adds on its own side of waveOut. The
+sim's contact with audio is unchanged (the same three
+atomic-only calls); all mixing still happens on the audio
+thread.
+
+### Issue 1: no music with DOOM2.WAD, and the bench's honest limit
+
+JD heard no music at all, and Elfie's analysis of his
+55-second gameplay recording agrees: no music anywhere in
+the capture, while the effect bursts are present at the two
+firing sequences. The music path produced nothing on the
+Win32 / DOOM2.WAD route. SFX work, so the audio thread, the
+ring and the output pipeline all function; what fails is
+specific to the music chain (track selection, MUS parsing,
+GENMIDI, or the stream) with that WAD.
+
+Isolated by areas, then instrumented, per doctrine. The
+bench cannot load JD's WAD, so the bench built the closest
+reproductions, all driven through the real engine path
+(request, produce, drain, measure):
+
+- A hand-built MUS lump written to the published spec
+  (melody, bass, percussion): parses, streams, renders at
+  61% of full scale.
+- A feature matrix of nine MUS variants adding, one at a
+  time and then all together, the real-MUS features the
+  hand-built lump lacked: multi-byte delays, pitch bends,
+  system events, note-ons without a volume byte, every
+  controller number, percussion, thousands of events. All
+  nine parse and render.
+- A realistic MUS: Freedoom's own D_RUNNIN (8,758 SMF
+  events) converted to a genuine 23,852-byte MUS lump with
+  8,579 events. Parses and renders at 52% of full scale,
+  through the threaded producer as well as the direct path.
+- GENMIDI parsing and the fallback bank: verified with the
+  bank the bench has.
+
+So the MUS parser, the stream and the engine are exonerated
+for every MUS input the bench can construct, including
+real musical data. What the bench cannot reach is the two
+things that are actually different in JD's run: the bytes of
+his DOOM2.WAD (its MUS lumps and its GENMIDI bank) and the
+native environment. And here the code itself carries a real
+conviction: **the shipped module had no diagnostics at all.**
+Every failure in the music chain (a lump not found, a parse
+error, a stream that would not open, a bank that fell back)
+was swallowed silently by design of the rotation walk, so
+the failure, whatever it was, could not speak. That is the
+root cause of the silence being undiagnosable, and it is
+fixed:
+
+- With the environment variable DOOM_AUDIO_DEBUG set, the
+  module logs to stderr: what `audio_init` found (GENMIDI
+  parse or fallback, each effect sample), and for every
+  track request, each lump tried with its size, its magic,
+  its parse result or the parser's own error text, the
+  opened stream's length, and the chosen track's first
+  second rendered peak (which separates "the stream renders
+  silence" from "the stream renders and the output side
+  loses it"). Off by default; the game's event logs are
+  untouched either way, and the gates below prove it.
+
+What Sunday's native session must confirm, in order: run
+the new build once with DOOM_AUDIO_DEBUG=1 and JD's
+DOOM2.WAD, and read the transcript. If a lump's magic is
+neither MUS nor MThd, the transcript shows the bytes. If a
+parse fails, it shows the parser's reason. If the track
+opens and its first-second peak is healthy but nothing is
+heard, the fault is downstream of the synth, in the native
+output path, and the hunt narrows there. No parser change
+was made speculatively: the evidence does not convict the
+parser, and this house does not fix what it has not
+convicted.
+
+### Gates, re-run after this round
+
+- All four headless batteries (solve 1337 by 5, solve
+  424242 by 10, looptest, combattest) plus both inputtest
+  seeds, two runs each: byte-identical across runs and
+  byte-identical to the pre-round baselines captured before
+  any edit.
+- Audio on/off identity: `--audiotest` stdout equals
+  `--solve` stdout byte for byte, with Freedoom (SMF) and
+  with the realistic converted MUS WAD, debug flag off and
+  on (the debug transcript goes to stderr only).
+- The exe imports only KERNEL32, USER32, GDI32, WINMM and
+  msvcrt, unchanged.
+
+### Honest limits
+
+- The latency figure is a construction bound, not a native
+  measurement: Sunday's session is its first native check,
+  and the OS audio stack's own latency sits outside it.
+- The missing music is instrumented, not yet convicted:
+  the conviction needs one native run with the debug flag
+  and JD's WAD, which only Sunday's session can give. The
+  bench's exoneration of the parser covers every MUS input
+  it could build, including a full converted song; it does
+  not cover the actual bytes of DOOM2.WAD.
+
 ## Layout
 
 ```

@@ -514,10 +514,19 @@ static void run_tick(game_t *g)
 /* than ever making anyone wait) and written again. If waveOut   */
 /* cannot be opened, the game runs silent and nothing else       */
 /* changes.                                                      */
+/*                                                                 */
+/* Buffer sizing is half of the effect-latency budget (the      */
+/* other half is the module's lead bound; see audio.h): an      */
+/* effect can wait behind at most WBUF_COUNT x WBUF_FRAMES of   */
+/* already-queued output. 3 x 1024 frames is about 70 ms; the    */
+/* main loop pumps every iteration (about a millisecond), so    */
+/* three short buffers stay fed without a deep queue. The first */
+/* build shipped 4 x 2048 (about 186 ms) on top of an unbounded */
+/* producer lead, and the pistol arrived about a second late.   */
 /* ---------------------------------------------------------------- */
 
-#define WBUF_FRAMES 2048
-#define WBUF_COUNT 4
+#define WBUF_FRAMES 1024
+#define WBUF_COUNT 3
 
 static HWAVEOUT g_wo = NULL;
 static WAVEHDR g_whdr[WBUF_COUNT];
@@ -530,7 +539,7 @@ static DWORD WINAPI audio_thread_proc(LPVOID param)
     (void)param;
     while (!g_audio_stop) {
         if (audio_produce(g_audio) == 0)
-            Sleep(10); /* ring full: the consumer sets the pace */
+            Sleep(10); /* at the lead bound: the consumer sets the pace */
     }
     return 0;
 }
