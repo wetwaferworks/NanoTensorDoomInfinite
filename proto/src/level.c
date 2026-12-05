@@ -18,7 +18,7 @@ static int is_grid_char(char c)
 {
     return c == '#' || c == '.' || c == 'S' || c == 'X' || c == 'K' ||
            c == 'D' || c == 'd' || c == 'E' || c == 'H' || c == 'A' ||
-           c == 'R';
+           c == 'R' || c == '*';
 }
 
 /* Parse an array of text lines into a level. The line strings

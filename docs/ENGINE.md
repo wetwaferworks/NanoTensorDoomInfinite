@@ -305,6 +305,34 @@ contain both orientations.
 Sizes: width and height are drawn per level from 10 to 16, or
 fixed with `--size WxH`.
 
+### Layout families and secrets (Phase D)
+
+The construction above is the SPINE family. Since Phase D
+(December 4, 2026) the generator draws one of three families
+per level from the level stream, all sharing the same spine,
+door, and gate:
+
+- **LOOP**: a ring corridor around a solid core on the start
+  side (two routes around the core; a carved chamber inside
+  the core when it is at least 3x3). The ring never crosses
+  the spine, so both directions still end at the one door.
+- **ROOMS**: the interior starts solid; two or three rooms
+  are carved on the start side and one or two on the exit
+  side, joined by corridors, with the key in a side room and
+  the exit in the far room.
+
+LOOP and ROOMS attempts must additionally prove that every
+open cell is reachable from the start with doors open. After
+the gates, a 3-in-5 roll may carve a secret nook (one to
+three cells, new `*` floor symbol) into rock that provably
+surrounds it on all sides but the entrance, with a bonus
+pickup in the deepest cell; the secreted grid is gated again
+before it counts. Full construction detail and the Phase D
+measurements are in `gen/GEN.md`; the headline numbers: 400
+stress levels across the families, 400 PASS, 0 FAIL, 0
+door-bypassable, and the 300-level batch byte-identical on
+regeneration.
+
 ### Palette selection
 
 Each level draws its `@wall`, `@door`, and `@enemy` names from

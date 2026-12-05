@@ -29,6 +29,7 @@ change; 10 x 10 is the current contract.
 | `H` | health (optional; counts as passable floor for solvability) |
 | `A` | ammo box (optional; counts as passable floor for solvability) |
 | `R` | armor (optional; counts as passable floor for solvability) |
+| `*` | secret nook floor (optional; plain passable floor that the generator carved as a hidden dead-end pocket, Phase D; the pickup inside a nook uses the usual `H` / `A` / `R` symbols) |
 
 ## Solvability semantics
 
@@ -44,6 +45,10 @@ Deliberately simple and Doom-like:
   crossing a `D`, and (b) the exit is reachable from `S` once doors
   count as passable. This is exactly what `doom_verify.c` checks, in
   two BFS phases.
+- Secret nooks (`*`) are never part of the solvability contract: a
+  nook is a bonus dead end holding one pickup, reachable on foot but
+  required for nothing. Verifiers treat `*` as ordinary floor, and a
+  level with its nook cells replaced by `#` must still verify.
 
 ## Why this shape
 

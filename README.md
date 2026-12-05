@@ -33,9 +33,9 @@ tested, and code reviewed:
   built and exact on their self-tests.
 - The **procedural generator** manufactures seeded, random,
   verifier-passing levels today: 24 of 24 in the shipped batch
-  and 200 of 200 in a stress batch, every one re-verified from
-  the bytes on disk, every one byte-identical when regenerated
-  from the same seed.
+  and 400 of 400 across two stress batches, every one
+  re-verified from the bytes on disk, every one byte-identical
+  when regenerated from the same seed.
 - The **character raycaster** renders any level as a 320 by 240
   ASCII first-person view, byte-identical across runs.
 - The **textured prototype** walks the same levels in real
@@ -65,10 +65,28 @@ tested, and code reviewed:
   Win32 and X11 front ends, and a ready-to-play Windows exe
   ships in `play/`: double-click and play. Details in
   `proto/PROTO.md`.
+- **Level diversity landed** (Phase D, December 4, 2026):
+  the generator now draws one of three layout families per
+  level: the original SPINE, a LOOP (a ring corridor around
+  a solid core, with a carved chamber, giving two routes
+  through the start region), and ROOMS (rectangular rooms
+  joined by corridors, key in a side room, exit in the far
+  room). A 3-in-5 roll adds a secret nook: a hidden dead-end
+  pocket with a bonus pickup, marked with the new `*` floor
+  symbol, never required and never in the way. Every family
+  keeps the locked door load-bearing: 400 stress levels
+  across the families passed the external verifier 400 of
+  400 with zero door-bypassable, and headless solve chains
+  now cross mixed families end to end. Renders:
+  `docs/p2-loop.png`, `docs/p2-rooms.png`,
+  `docs/p2-secret.png`. Details in `gen/GEN.md` and
+  `proto/PROTO.md`.
 - A **demo capture mode** films the solver playing whole
   levels in the real engine; the GIF at the top of this README
   is seed 1337, captured frame by frame from the headless
   front end, with an event log identical to the plain solve.
+  (Recaptured December 4, 2026 from the Phase D build: a
+  ROOMS level, then a SPINE level.)
 - The **model probe** has run to completion. Zero-shot, Muse
   Glimmer began producing the level format correctly (a full
   wall border row, the start, interior walls, an enemy placed,

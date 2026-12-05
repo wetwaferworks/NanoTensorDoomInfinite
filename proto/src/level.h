@@ -18,6 +18,9 @@
    Defaults when a line is absent: STARTAN3, BIGDOOR2, TROO.
    The grid itself is unchanged: # wall, . floor, S start, X exit,
    K key, D locked door, E enemy, H health, A ammo box, R armor.
+   '*' is secret-nook floor (Phase D): plain passable floor with
+   no entity and no special rendering; it only marks, in the
+   text, that the cell belongs to a hidden bonus pocket.
    The game layer adds one runtime-only cell: d, an opened door
    (never in files the generator emits; level files containing
    it load fine). A and R are dressings like H: the verifier

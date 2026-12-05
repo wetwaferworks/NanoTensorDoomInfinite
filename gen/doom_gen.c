@@ -41,7 +41,8 @@ static char vf_lines[VF_MAXLINES][VF_MAXLINE];
 static int vf_is_sym(char c)
 {
     return c == '#' || c == '.' || c == 'S' || c == 'X' || c == 'K' ||
-           c == 'D' || c == 'E' || c == 'H' || c == 'A' || c == 'R';
+           c == 'D' || c == 'E' || c == 'H' || c == 'A' || c == 'R' ||
+           c == '*';
 }
 
 static int vf_row_len(const char *s)
@@ -136,8 +137,11 @@ int main(int argc, char **argv)
     int i, produced = 0;
     long total_attempts = 0;
     int size_counts[GEN_MAXDIM + 1][GEN_MAXDIM + 1];
+    int fam_counts[GEN_NFAM];
+    int secret_levels = 0;
 
     memset(size_counts, 0, sizeof size_counts);
+    memset(fam_counts, 0, sizeof fam_counts);
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -221,9 +225,12 @@ int main(int argc, char **argv)
             }
         }
         size_counts[gl.w][gl.h]++;
+        fam_counts[gl.family]++;
+        if (gl.secrets > 0) secret_levels++;
         produced++;
-        printf("level %d: %s (%dx%d, %d attempt%s)\n",
-               i, path, gl.w, gl.h, gl.attempts,
+        printf("level %d: %s (%dx%d, %s%s, %d attempt%s)\n",
+               i, path, gl.w, gl.h, gen_family_name(gl.family),
+               gl.secrets > 0 ? ", secret" : "", gl.attempts,
                gl.attempts == 1 ? "" : "s");
     }
 
@@ -245,5 +252,13 @@ int main(int argc, char **argv)
         if (!any) printf(" none");
         printf("\n");
     }
+    printf("  families:");
+    {
+        int f;
+        for (f = 0; f < GEN_NFAM; f++)
+            printf(" %s:%d", gen_family_name(f), fam_counts[f]);
+        printf("\n");
+    }
+    printf("  levels with a secret nook: %d\n", secret_levels);
     return 0;
 }

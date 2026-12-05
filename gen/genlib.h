@@ -41,6 +41,21 @@ enum {
 int gen_verify_grid(const char *g, int W, int H, int strict);
 const char *gen_verify_name(int v);
 
+/* ---------------- layout families (Phase D) -----------------
+ * Every level belongs to one layout family, drawn per level
+ * from the level's own stream. All families honour the same
+ * invariants: key reachable with doors locked, exit reachable
+ * with doors open, exit NOT reachable with doors locked (the
+ * door is load-bearing). */
+enum {
+    GEN_FAM_SPINE = 0, /* one wall spine, door is its only gap */
+    GEN_FAM_LOOP  = 1, /* ring corridor around a central core */
+    GEN_FAM_ROOMS = 2  /* rooms joined by corridors */
+};
+#define GEN_NFAM 3
+
+const char *gen_family_name(int f);
+
 /* ---------------- one produced level ---------------- */
 
 typedef struct {
@@ -48,6 +63,8 @@ typedef struct {
     int len;         /* strlen of text */
     int w, h;        /* final grid dimensions (after any transpose) */
     int attempts;    /* generation attempts consumed (1 = first try) */
+    int family;      /* GEN_FAM_ code of the layout family */
+    int secrets;     /* secret nooks attached (0 or 1, Phase D) */
     char wall[16];   /* palette names as written in the header */
     char door[16];
     char enemy[16];

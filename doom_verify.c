@@ -10,7 +10,8 @@
  *       (key in hand): the exit must be reachable there.
  * E (enemy), H (health), A (ammo) and R (armor) count as passable
  * floor: a Doom level is completable with enemies alive and
- * pickups uncollected.
+ * pickups uncollected. '*' is secret-nook floor (Phase D): also
+ * passable, never required for completion.
  *
  * Output: one verdict line, "PASS" or "FAIL <REASON>", plus detail
  * lines. Exit code 0 on PASS, 1 on FAIL, 2 on usage/IO error.
@@ -26,7 +27,8 @@
 
 static int is_sym(char c) {
     return c == '#' || c == '.' || c == 'S' || c == 'X' || c == 'K' ||
-           c == 'D' || c == 'E' || c == 'H' || c == 'A' || c == 'R';
+           c == 'D' || c == 'E' || c == 'H' || c == 'A' || c == 'R' ||
+           c == '*';
 }
 
 /* a line is a grid row if, after trimming trailing whitespace/CR, it is

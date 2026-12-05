@@ -71,6 +71,70 @@ contain both orientations.
 Sizes: W and H are drawn per level from [10,16], or fixed with
 `--size WxH`.
 
+### Layout families and secrets (Phase D)
+
+The spine above is now one of three layout families. The
+family is drawn once per level from the level's own stream,
+after the palette and orientation draws; a discarded attempt
+retries inside the drawn family, so a retry can never change
+which family a level belongs to. All three families keep the
+same hard spine: a complete wall column whose only gap is the
+locked door, the key on the start side, the exit behind the
+door. The door is load-bearing in every family by
+construction, and the strict gate below proves it again on
+every attempt.
+
+- **SPINE**: the original family, unchanged. Two open regions
+  with connectivity-preserving clutter.
+- **LOOP**: on the start side, a ring corridor is carved
+  around a solid core, so the start region offers two routes
+  between its areas (the alternate routes of Gizmo's P2 lane).
+  When the core is at least 3x3, its interior is carved as a
+  small chamber with one stream-chosen doorway off the ring
+  and a guard enemy inside. The exit side keeps the spine
+  family's clutter. The ring lives entirely on the start side
+  of the spine, so it can never route around the door: both
+  ring directions end at the same doorstep. Key and start are
+  dealt onto the ring itself; a quality gate (every open cell
+  of the level reachable from the start with doors open) is
+  enforced on top of the strict verifier gate.
+- **ROOMS**: the interior starts solid and only architecture
+  is carved: two or three stacked rooms on the start side, one
+  or two on the exit side, each pair of stacks sharing a
+  vertical corridor column, rooms joined by corridors through
+  the bands between them. The door sits on the main path; the
+  key is dealt in the last start-side room (a side room off
+  the entry room), the exit in the far exit-side room, and the
+  exit room is linked from the doorstep by a corridor along
+  the door row or down the doorstep column. Rooms of at least
+  3x3 may hold a single pillar. The same all-open-connected
+  quality gate applies.
+
+**Secrets.** After a level passes its gates, a 3-in-5 stream
+roll may attach one secret nook. A candidate pocket cell must
+prove it is a dead end in solid rock: every orthogonal
+neighbour except the entrance must be wall, which by
+construction means a nook can never pierce a one-cell wall
+(the far side of a thin wall is floor, never wall), never
+touch the door, and never open a second route anywhere. The
+nook extends one to three cells in a straight line, each
+extension cell re-proving the same condition, and the deepest
+cell receives a bonus pickup (medikit most often, then ammo,
+rarely armor). Nook floor is written with the new `*` symbol
+(see `../ENCODING.md`); a one-cell nook is entirely its
+pickup, so it shows no `*`. The secreted grid is re-run
+through the strict gate and the connectivity gate; on any
+objection the un-secreted level stands. A secret is never
+required for completion and never blocks anything: it is
+pure bonus, the way Doom secrets are.
+
+One honest consequence: the family draw sits in the middle of
+the level stream, so Phase D batches differ from Phase C
+batches at the same seeds. Determinism within the build is
+exact (see the Phase D results below); the stream layout is
+part of the build, as it was when Phase C appended its
+dressing draws.
+
 ### Palette
 
 Each level draws its `@wall`, `@door`, and `@enemy` names from
@@ -220,7 +284,69 @@ byte-identical to the Phase A frames: no `A` or `R` cell falls
 inside any of the six scripted views. The frame hashes below
 therefore stand unchanged.
 
+## Results (2026-12-04, Phase D build)
+
+Phase D is Gizmo's P2 lane (level diversity): the three
+layout families and the secrets described in the Design
+section above. Direction was JD's ("you decide some of the
+next steps... wow me with something"); implementation by
+Elfie.
+
+**Deliverable batch** (in `levels/`, regenerated): seed 1337,
+24 requested, 24 produced, 24 attempts, **0 discards**. The
+size distribution is identical to the Phase C batch (sizes
+are drawn before the family). Families: **SPINE 8, LOOP 7,
+ROOMS 9**; **15 of 24 levels carry a secret nook**. External
+`doom_verify` over the batch: **24 PASS, 0 FAIL, 0
+door-bypassable**.
+
+**Stress batches**: seed 20261204, 300 levels, 308 attempts
+(8 discards): SPINE 91, LOOP 101, ROOMS 108; 169 levels with
+a secret nook (56 percent). Seed 777, 100 levels, 104
+attempts (4 discards): SPINE 35, LOOP 31, ROOMS 34; 54 with
+a secret. External `doom_verify` over all 400 stress files:
+**400 PASS, 0 FAIL, 0 door-bypassable**: the door is
+load-bearing in every level of every family. Per-family
+secret rates at seed 20261204: SPINE 54 percent, LOOP 62
+percent, ROOMS 53 percent, against a 60 percent attempt roll,
+which is the expected shape (a level whose rock offers no
+provable dead end simply gets no nook).
+
+**Determinism**: the seed 20261204 stress batch generated
+twice; the two SHA-256 file lists are identical.
+
+**Sanitizers**: a 60-level batch (seed 99) under
+AddressSanitizer and UndefinedBehaviorSanitizer ran clean
+(SPINE 16, LOOP 15, ROOMS 29, 28 secrets).
+
+**In the engine**: headless solve chains cross the families
+with zero generator skips: seed 1337 solved 5 (ROOMS, SPINE,
+SPINE, ROOMS, ROOMS), seed 424242 solved 10 (all three
+families, LOOP at index 8), seed 20261204 solved 8 (four of
+them LOOP). Looptest and combattest PASS unchanged. The demo
+GIF at the top of the repo README was recaptured from this
+build (seed 1337: a ROOMS level, then a SPINE level, 272
+frames, two completions, no deaths). Renders of the new
+families are in the repo at `docs/p2-loop.png`,
+`docs/p2-rooms.png`, and `docs/p2-secret.png`.
+
+Sample hashes (Phase D batch):
+
+- `gen_s1337_i000_11x16.txt` (ROOMS, secret):
+  `2b5a006bd2f210158cf75b05d6341fbefef83399a7abe3c7db4189f3902ac462`
+- `gen_s1337_i006_14x12.txt` (LOOP):
+  `4abe41e7e49b43794fee318b01f5aee54fffdd44efc38d854c4cc4b7403c2e74`
+- `gen_s1337_i015_16x12.txt` (LOOP, secret):
+  `4060fb0832d904011c1fd86bd7d255b6b27c7685bf0241534fb4e9ae563fd404`
+
 ## Playability proof (frames/)
+
+These six frames were rendered from the Phase C seed 1337
+batch (the pre-Phase D layouts) and stand as engine renders
+of that batch; the Phase D family renders are in the repo at
+`docs/p2-loop.png`, `docs/p2-rooms.png`, and
+`docs/p2-secret.png`, and the recaptured demo GIF shows the
+Phase D batch in motion.
 
 Three generated levels were rendered through the textured
 prototype's headless front end (built from `../proto/src/`
@@ -305,21 +431,25 @@ Checked and found sound, no change:
 
 ## Honest limits
 
-- **One layout family.** Every level is a two-region
-  key-and-door hunt across a single spine. That shape is the
-  guarantee, and it is also the aesthetic ceiling: no
-  multi-door chains, no second key, no alternate routes
-  (the spine forbids them on purpose). Richer families need
-  richer construction proofs and are future work.
-- **Clutter is pillars and stubs**, placed by a connectivity
-  rule, not authored rooms or corridors. Levels read as
-  arenas with cover, not as architecture.
-- **Enemies and health are set dressing.** The prototype
-  renders E as a sprite and H as a medikit; there is no
-  combat, no pickup, and doors do not open in the prototype
-  yet. The generator guarantees reachability and structure,
-  not difficulty, pacing, or a playable key hunt end to end.
-  That is game logic the prototype still owes.
+- **One key, one door, one spine.** Phase D added layout
+  families and alternate routes inside the start region, but
+  every level is still a single key-and-door hunt across one
+  spine: no multi-door chains, no second key, and no route
+  around the door (the spine forbids one on purpose, in every
+  family). Richer dependency structures are Gizmo's P3 lane
+  and future work.
+- **Architecture is carved, not authored.** ROOMS levels have
+  real rooms and corridors now, and LOOP levels a ring and a
+  chamber, but room shapes come from a small set of stacking
+  rules, and SPINE clutter is still pillars and stubs placed
+  by a connectivity rule. Levels read as simple architecture,
+  not as hand-designed spaces.
+- **The generator guarantees reachability and structure, not
+  difficulty or pacing.** Combat, pickups, and opening doors
+  exist in the game since Phases A and C; what the generator
+  still does not do is tune a level's fight. Enemy counts and
+  placements are dressing formulas, and a secret's bonus is
+  the only resource the generator places with intent.
 - **Counts are formulaic, not tuned**: 2 to 7 enemies and
   1 to 3 health by grid size and stream, never playtested
   for balance.
