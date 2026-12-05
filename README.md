@@ -137,6 +137,14 @@ tested, and code reviewed:
   procedural generator in this repo is the machine that can
   manufacture that training corpus: unlimited levels that pass
   by construction and by check.
+- **Two prototypes are published** under `prototypes/`
+  (December 4, 2026, night): Phase E, a true 3D polygon
+  renderer with real pitch, proven in the lab at 54 fps and
+  now being integrated behind the main renderer's seam; and
+  Phase F, the engine's first sound, a from-scratch MIDI and
+  MUS player with an OPL2-style FM synth that renders
+  Freedoom's music deterministically. Both are source and
+  lab notes only, no binaries. See `prototypes/README.md`.
 
 ## Dependency
 
