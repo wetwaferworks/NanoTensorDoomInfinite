@@ -12,6 +12,6 @@
 #ifndef BUILD_STAMP_H
 #define BUILD_STAMP_H
 
-#define BUILD_STAMP "46C3979"
+#define BUILD_STAMP "C2F75C3"
 
 #endif
