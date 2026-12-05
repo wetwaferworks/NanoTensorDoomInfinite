@@ -58,6 +58,30 @@
  *    the tick count) for the given number of game seconds and
  *    reports ticks per second and microseconds per tick.
  *
+ * 7) Input test and replay (P3): the tick-indexed input record.
+ *      headless --inputtest <wad> <seed> <recordfile> [ticks]
+ *      headless --replay <wad> <recordfile>
+ *    Inputtest drives a synthetic LIVE session: a scripted
+ *    sampler (a pure function of the sample count, standing in
+ *    for the OS) injects key states and raw mouse counts into
+ *    the shared latch of input.c at irregular intervals, ticks
+ *    consume the latch, and every consumed tick is written to
+ *    the record file. Replay feeds the record back through the
+ *    same input_apply_tick. The two event logs (this mode's
+ *    stdout vs replay's) are byte-identical: that is the P3
+ *    proof that a session is its input record.
+ *
+ * 8) Audio test (P2): the solve with the sound module live.
+ *      headless --audiotest <wad> <seed> <nlevels>
+ *    Runs solve mode with an audio engine attached exactly as
+ *    the Win32 front end attaches it: a producer thread renders
+ *    the WAD's music and effects into the module's ring, a
+ *    consumer thread drains it, and the event callback makes
+ *    the same atomic-only calls the windowed game makes. The
+ *    stdout is solve's stdout, byte for byte; the audio stats
+ *    go to stderr. Diffing the two is the P2 non-blocking
+ *    proof.
+ *
  * Renderer selection: the flag --3d or --raycast may appear
  * anywhere on the command line and is stripped before the
  * modes parse their arguments. Scripted, solve and demo
@@ -69,6 +93,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <pthread.h>
 #include "wad.h"
 #include "level.h"
 #include "engine.h"
@@ -77,6 +102,8 @@
 #include "genlib.h"
 #include "img.h"
 #include "pngw.h"
+#include "input.h"
+#include "audio.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -1627,6 +1654,352 @@ static int run_statictest(const char *wadpath, const char *levelpath)
     return fail ? 1 : 0;
 }
 
+
+/* ---------------------------------------------------------------- */
+/* Mode 7: the tick-indexed input test and replay (P3)             */
+/*                                                                 */
+/* The synthetic sampler below stands in for the OS of a live      */
+/* front end. It is a pure function of the sample index: key       */
+/* phases rotate on a fixed schedule and the mouse counts are      */
+/* fixed formulas, so the "live" session is exactly reproducible.  */
+/* It samples into the shared latch at irregular intervals (the    */
+/* batch sizes cycle 7, 3, 11, 5, 8 ticks), ticks consume the      */
+/* latch, and every consumed tick is written to the record.        */
+/* Replay reads the record back and applies it tick by tick.       */
+/* Both paths print the canonical event log plus one shared        */
+/* summary line; the bench diffs the two stdouts.                  */
+/* ---------------------------------------------------------------- */
+
+static void input_summary(const game_t *g, const logctx *lc, long ticks)
+{
+    printf("input summary ticks=%ld levels=%d deaths=%d keys=%d doors=%d "
+           "completes=%d health=%d ammo=%d armor=%d\n",
+           ticks, g->level_no, lc->death_events, lc->key_events,
+           lc->door_events, lc->complete_events, g->health,
+           g->ammo, g->armor);
+    fflush(stdout);
+}
+
+/* One synthetic sample: the keys and mouse counts the "player"
+   presents at sample index i. */
+static void synth_sample(long i, tick_input_t *keys, long *dx, long *dy)
+{
+    long phase = (i / 30) % 8;
+    memset(keys, 0, sizeof(*keys));
+    keys->speed_m = 3200;
+    *dx = (long)((i * 29) % 13) - 6;
+    *dy = 0;
+    switch (phase) {
+    case 0: keys->fwd_m = 1000; break;
+    case 1:
+        keys->fwd_m = 1000;
+        *dx += (long)((i % 9) - 4) * 3;
+        *dy = (long)((i % 5) - 2) * 2;
+        break;
+    case 2: keys->fwd_m = 1000; keys->turn_m = 1000; break;
+    case 3: keys->fwd_m = 1000; keys->fire = 1; break;
+    case 4: keys->fwd_m = 1000; keys->strafe_m = -1000; break;
+    case 5: keys->turn_m = -1000; *dx -= 15; break;
+    case 6: keys->fwd_m = 1000; keys->fire = 1; keys->speed_m = 5400; break;
+    default: keys->fwd_m = -1000; *dy = 6; break;
+    }
+}
+
+static int run_inputtest(const char *wadpath, uint64_t seed,
+                         const char *recordpath, long budget)
+{
+    static const int BATCH[5] = {7, 3, 11, 5, 8};
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    input_latch_t latch;
+    FILE *rf;
+    long consumed = 0, sample = 0;
+
+    if (budget <= 0) budget = 256L * 90; /* 90 game seconds */
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    rf = fopen(recordpath, "w");
+    if (!rf) {
+        fprintf(stderr, "cannot open record file %s\n", recordpath);
+        wad_free(&wad);
+        return 1;
+    }
+    if (input_record_header(rf, 1, seed, NULL) != 0) {
+        fprintf(stderr, "cannot write record header\n");
+        fclose(rf);
+        wad_free(&wad);
+        return 1;
+    }
+    /* the begin line is the same one replay prints, so the
+       two stdouts can be diffed whole, not line-class by line */
+    printf("input session seed=%llu\n", (unsigned long long)seed);
+    fflush(stdout);
+    input_latch_reset(&latch);
+    if (game_init_chain(&g, seed, log_event, &lc) != 0) {
+        fprintf(stderr, "game init failed\n");
+        fclose(rf);
+        wad_free(&wad);
+        return 1;
+    }
+    while (consumed < budget) {
+        tick_input_t keys;
+        long dx, dy;
+        int n, batch = BATCH[sample % 5];
+        synth_sample(sample, &keys, &dx, &dy);
+        input_latch_sample(&latch, &keys, dx, dy);
+        sample++;
+        for (n = 0; n < batch && consumed < budget; n++) {
+            tick_input_t eff = input_latch_consume(&latch);
+            input_record_tick(rf, consumed, &eff);
+            input_apply_tick(&g, &eff);
+            consumed++;
+        }
+    }
+    fclose(rf);
+    input_summary(&g, &lc, consumed);
+    game_free(&g);
+    wad_free(&wad);
+    return 0;
+}
+
+static int run_replay(const char *wadpath, const char *recordpath)
+{
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    FILE *rf;
+    int seed_mode = 0;
+    uint64_t seed = 0;
+    char levelpath[1024];
+    long expect = 0;
+    int rc = 0;
+
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    levelpath[0] = 0;
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    rf = fopen(recordpath, "r");
+    if (!rf) {
+        fprintf(stderr, "cannot open record file %s\n", recordpath);
+        wad_free(&wad);
+        return 1;
+    }
+    if (input_record_read_header(rf, &seed_mode, &seed, levelpath,
+                                 (int)sizeof(levelpath)) != 0) {
+        fprintf(stderr, "replay: bad record header\n");
+        fclose(rf);
+        wad_free(&wad);
+        return 2;
+    }
+    if (seed_mode) {
+        printf("input session seed=%llu\n", (unsigned long long)seed);
+        fflush(stdout);
+        if (game_init_chain(&g, seed, log_event, &lc) != 0) {
+            fprintf(stderr, "game init failed\n");
+            fclose(rf);
+            wad_free(&wad);
+            return 1;
+        }
+    } else {
+        level lv;
+        printf("input session level=%s\n", levelpath);
+        fflush(stdout);
+        if (level_load(levelpath, &lv) != 0) {
+            fprintf(stderr, "cannot load level %s\n", levelpath);
+            fclose(rf);
+            wad_free(&wad);
+            return 1;
+        }
+        if (game_init_fixed(&g, &lv, log_event, &lc) != 0) {
+            fprintf(stderr, "game init failed\n");
+            level_free(&lv);
+            fclose(rf);
+            wad_free(&wad);
+            return 1;
+        }
+        level_free(&lv);
+    }
+    for (;;) {
+        long tick;
+        tick_input_t in;
+        int r = input_record_read_tick(rf, &tick, &in);
+        if (r == 0) break;
+        if (r < 0 || tick != expect) {
+            fprintf(stderr, "replay: record corrupt at tick %ld\n",
+                    expect);
+            rc = 2;
+            break;
+        }
+        input_apply_tick(&g, &in);
+        expect++;
+    }
+    fclose(rf);
+    if (rc == 0) input_summary(&g, &lc, expect);
+    game_free(&g);
+    wad_free(&wad);
+    return rc;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 8: the audio test (P2): solve mode with the sound          */
+/* module attached exactly as the Win32 front end attaches it.     */
+/* A producer thread renders into the module's ring; a consumer    */
+/* thread drains it at roughly playback pace and discards it.      */
+/* The event callback forwards to the canonical logger and makes   */
+/* the module's atomic-only calls (track per level, effect per     */
+/* shot, door, pickup). Stdout is solve's stdout, byte for byte;    */
+/* the audio statistics go to stderr.                              */
+/* ---------------------------------------------------------------- */
+
+typedef struct {
+    logctx *lc;
+    audio_engine *ae;
+} atctx;
+
+static void at_event(void *vctx, int ev, int a, int b)
+{
+    atctx *at = (atctx *)vctx;
+    log_event(at->lc, ev, a, b);
+    switch (ev) {
+    case EV_LEVEL_START: audio_request_track(at->ae, a); break;
+    case EV_SHOT: audio_sfx(at->ae, AUDIO_SFX_PISTOL); break;
+    case EV_DOOR_OPEN: audio_sfx(at->ae, AUDIO_SFX_DOOR); break;
+    case EV_KEY:
+    case EV_HEAL:
+    case EV_AMMO_PICKUP:
+    case EV_ARMOR_PICKUP: audio_sfx(at->ae, AUDIO_SFX_ITEMUP); break;
+    default: break;
+    }
+}
+
+typedef struct {
+    audio_engine *ae;
+    volatile int stop;
+    long drained;
+} at_threads;
+
+static void *at_producer(void *p)
+{
+    at_threads *t = (at_threads *)p;
+    while (!t->stop) {
+        if (audio_produce(t->ae) == 0) {
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = 10L * 1000L * 1000L;
+            nanosleep(&ts, NULL);
+        }
+    }
+    return NULL;
+}
+
+static void *at_consumer(void *p)
+{
+    at_threads *t = (at_threads *)p;
+    static short buf[2048 * 2];
+    while (!t->stop) {
+        struct timespec ts;
+        t->drained += audio_drain(t->ae, buf, 2048);
+        ts.tv_sec = 0;
+        ts.tv_nsec = 20L * 1000L * 1000L;
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static int run_audiotest(const char *wadpath, uint64_t seed, int nlevels)
+{
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    atctx at;
+    at_threads th;
+    pthread_t prod, cons;
+    drive_ctx dc;
+    int solved = 0;
+
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    at.lc = &lc;
+    at.ae = audio_init(&wad);
+    if (!at.ae) {
+        fprintf(stderr, "audiotest: audio engine unavailable\n");
+        wad_free(&wad);
+        return 1;
+    }
+    memset(&th, 0, sizeof(th));
+    th.ae = at.ae;
+    if (pthread_create(&prod, NULL, at_producer, &th) != 0 ||
+        pthread_create(&cons, NULL, at_consumer, &th) != 0) {
+        fprintf(stderr, "audiotest: thread start failed\n");
+        audio_shutdown(at.ae);
+        wad_free(&wad);
+        return 1;
+    }
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &lc;
+    dc.wad = &wad;
+    dc.outdir = NULL;
+    dc.use3d = g_use3d;
+    /* solve mode inits the game before its begin line (the
+       level 1 LEVEL_START event prints first); mirror that
+       order exactly, or the stdout diff proves nothing */
+    if (game_init_chain(&g, seed, at_event, &at) != 0) {
+        fprintf(stderr, "audiotest: could not generate level 1\n");
+        th.stop = 1;
+        pthread_join(prod, NULL);
+        pthread_join(cons, NULL);
+        audio_shutdown(at.ae);
+        wad_free(&wad);
+        return 1;
+    }
+    printf("solve begin seed=%llu levels=%d\n",
+           (unsigned long long)seed, nlevels);
+    fflush(stdout);
+    while (solved < nlevels) {
+        if (solve_current_level(&dc) != 0) {
+            fprintf(stderr, "solve: FAILED on level %d\n", g.level_no);
+            th.stop = 1;
+            pthread_join(prod, NULL);
+            pthread_join(cons, NULL);
+            audio_shutdown(at.ae);
+            game_free(&g);
+            wad_free(&wad);
+            return 1;
+        }
+        solved++;
+    }
+    printf("solve summary seed=%llu levels_solved=%d deaths=%d keys=%d "
+           "doors=%d skips=%d final_health=%d final_ammo=%d armor=%d\n",
+           (unsigned long long)seed, solved, lc.death_events,
+           lc.key_events, lc.door_events, lc.skip_events, g.health,
+           g.ammo, g.armor);
+    fflush(stdout);
+    th.stop = 1;
+    pthread_join(prod, NULL);
+    pthread_join(cons, NULL);
+    fprintf(stderr,
+            "audiotest: track=%s produced=%ld drained=%ld "
+            "underrun_frames=%ld\n",
+            audio_current_track(at.ae), audio_produced_frames(at.ae),
+            th.drained, audio_underrun_frames(at.ae));
+    audio_shutdown(at.ae);
+    game_free(&g);
+    wad_free(&wad);
+    return 0;
+}
 int main(int argc, char **argv)
 {
     /* Renderer flags are stripped before the modes parse
@@ -1695,6 +2068,30 @@ int main(int argc, char **argv)
             return 2;
         }
         return run_statictest(argv[2], argv[3]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--inputtest") == 0) {
+        if (argc < 5) {
+            fprintf(stderr, "usage: headless --inputtest <wad> <seed> <recordfile> [ticks]\n");
+            return 2;
+        }
+        return run_inputtest(argv[2],
+                             strtoull(argv[3], NULL, 0), argv[4],
+                             argc >= 6 ? strtol(argv[5], NULL, 0) : 0);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--replay") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --replay <wad> <recordfile>\n");
+            return 2;
+        }
+        return run_replay(argv[2], argv[3]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--audiotest") == 0) {
+        if (argc < 5) {
+            fprintf(stderr, "usage: headless --audiotest <wad> <seed> <nlevels>\n");
+            return 2;
+        }
+        return run_audiotest(argv[2], strtoull(argv[3], NULL, 0),
+                             atoi(argv[4]));
     }
     return run_script(argc, argv);
 }

@@ -29,6 +29,14 @@ small line along the bar's bottom edge names the build:
 renderer, sim rate (256 ticks per second), and the build
 stamp, so any screenshot says which build it came from.
 
+Sound is on: the loaded WAD's music plays, a track per
+level, and the pistol, the doors and the pickups sound
+from the WAD's own samples. Press M to mute or unmute.
+Play with your own DOOM2.WAD and its music and sounds
+are the ones you hear. The sound runs on its own thread
+and can never slow the game down; if your machine has no
+audio output, the game simply runs silent.
+
 Get the blue keycard, push into the locked door to open
 it, and stand on the teleporter pad for the next level:
 a low platform with the swirling gate pattern, not a

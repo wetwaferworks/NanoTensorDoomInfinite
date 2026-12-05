@@ -1432,6 +1432,177 @@ id art reasoned from the mechanism (the strobe was in the
 present path, which is WAD-independent). The exe imports
 only KERNEL32, USER32, GDI32 and msvcrt, as before.
 
+## P2 + P3: real-time audio and tick-indexed input (Dec 4, 2026, night)
+
+Gizmo's research table named the two remaining seams between
+the prototype work and the game: P3, mouse movement and
+weapon firing were not part of any tick record, so a human
+session could not be replayed; P2, the sound engine existed
+only as an offline renderer and a separate player. This
+round closes both, in the order P3 then P2, and re-runs the
+integration gates over the result.
+
+### P3: the tick-indexed input record (src/input.c)
+
+Every front end now feeds one shared latch, and the sim
+consumes nothing but `tick_input_t` records, one per tick:
+
+- The key-derived fields (forward, strafe, turn, speed) are
+  stored quantized in milli-units (1000 = 1.0). The states a
+  sampler can produce are already discrete, and every one of
+  them is exact in milli-units: 3200/1000.0 is the same
+  double as the literal 3.2, so the quantization changes no
+  arithmetic anywhere. The mouse fields are the raw counts
+  themselves, already integers. Fire is 0 or 1.
+- The latch discipline is unchanged (the Timing Handshake
+  pattern): input is sampled at the beginning of the main
+  loop and again at the end; a sample replaces the key
+  fields and adds the raw mouse counts delivered since the
+  last sample; a tick consumes the latch as it stands at the
+  tick boundary, in the order fire, mouse, keyboard turn,
+  move. Mouse counts are drained by the first tick that
+  consumes them and are never applied twice.
+- `input_apply_tick` is the one application path, shared by
+  the Win32 front end, the X11 front end, and the headless
+  drivers. The per-front-end copies of the latch and the
+  step are gone.
+
+The record format is text, one line per tick:
+
+```
+# NanoTensor Doom: Infinite input record v1
+# rate 256
+seed 1337
+<tick> <fwd_m> <strafe_m> <turn_m> <speed_m> <fire> <mdx> <mdy>
+```
+
+The header names the session's seed (or a level file path);
+tick indices are sequential from 0 and the file ends at end
+of session. The Win32 front end records a live session with
+`--record <file>`. The headless driver replays any record
+with `--replay <wad> <recordfile>`.
+
+The proof is `--inputtest`: a synthetic sampler (a pure
+function of the sample index, standing in for the OS)
+injects rotating key phases and formula mouse counts into
+the latch at irregular intervals (batch sizes cycle 7, 3,
+11, 5, 8 ticks), ticks consume and record, and the record
+is then replayed. The two event logs are byte-identical,
+whole stdout against whole stdout:
+
+- Seed 1337: 23,040 ticks, 131 events (two key pickups, a
+  door, a death and restart, the pistol fired dry), live
+  log identical to replay log.
+- Seed 424242: 12,288 ticks, 140 events (six deaths, a key,
+  ammo spent to zero), live log identical to replay log.
+
+A session is now its input record: what the sim consumed
+can be written down, replayed, and diffed.
+
+### P2: the sound module (src/audio.c)
+
+The soundlab engine moved into the game: the song parsers
+(SMF in midi.c, MUS in mus.c, one shared event list in
+song.c), the GENMIDI bank (genmidi.c), and the two-operator
+FM synth (opl.c), plus the WAD's DS* digital samples for
+effects. Music comes from the loaded WAD: level N starts at
+slot (N-1) mod 32 of the Doom II rotation (D_RUNNIN first)
+and walks forward to the first lump the WAD actually
+carries; a lump is dispatched by its magic, "MUS\x1a" to the
+MUS parser (an owned DOOM2.WAD) and "MThd" to the MIDI
+parser (Freedoom). The track loops. Effects are the pistol
+(DSPISTOL), the door (DSDOROPN), and the pickup (DSITEMUP),
+decoded from the DMX lump format, resampled by linear
+interpolation to the output rate, and mixed under the
+music; a WAD missing a lump simply has no such effect. M
+toggles mute in the Win32 front end.
+
+The synth was restructured first: `opl_stream_fill` renders
+a song a chunk at a time into the caller's buffer, and the
+offline `opl_render` is now a wrapper over the stream. The
+refactor is proven, not assumed: the wrapped render of
+D_RUNNIN hashes to SHA-256
+507d9b99f1931c8bd7a4a9a1a79c9a8f596c63fff0b33597aad2c4956ffdd5c9,
+byte-identical to the pristine soundlab render, and chunked
+stream fills at 1, 7, 100, 1024, 44100 and 65536 frames are
+each byte-identical to the one-shot render. (The stream
+itself carries no end fade; the offline renderer's 10 ms
+fade is applied by the wrapper, and the game loops the raw
+stream.)
+
+The non-blocking architecture, stated plainly:
+
+- The simulation thread never calls into the synth, never
+  parses a song, and never waits on anything in the module.
+  Its whole contact with audio is three atomic-only calls
+  from the event callback: a track request per level (one
+  atomic store, one atomic increment), an effect per shot,
+  door or pickup (one atomic claim of a queue slot, dropped
+  if the queue is full), and the mute toggle (one atomic
+  store).
+- A dedicated audio thread owns everything expensive. It
+  watches the request counter, parses the level's song from
+  the WAD itself, starts queued effects, renders music and
+  effects into a lock-free single-producer/single-consumer
+  ring buffer (65,536 stereo frames), and idles when the
+  ring is full.
+- The output side consumes the ring: on Windows, the main
+  loop refills finished waveOut buffers from the ring; the
+  headless audio test drains it with a consumer thread.
+  When the consumer asks for more than the ring holds, it
+  receives what there is plus silence, and the shortfall is
+  counted as underrun, never waited out. Nothing in the
+  game core knows the module exists; the front ends hook it
+  to the same event callback that prints the log.
+
+The proof is `--audiotest`: solve mode with the engine
+attached exactly as the Win32 front end attaches it
+(producer thread, consumer thread, the same callback
+hooks). Its stdout is solve's stdout byte for byte: seed
+1337 over 5 levels, identical to the plain solve log,
+which is itself identical to the pre-round baseline. A
+separate flow check ran the engine standalone for three
+seconds: track D_RUNNIN, 124,928 frames produced, 59,392
+real frames drained at playback pace, the only underrun
+the first buffer served before the first chunk landed,
+and the drained music correlates 0.9999 with the direct
+stream render of the same song. In the audio test itself
+the solve finishes in milliseconds on this bench, faster
+than the consumer's second wake, so its own drain count is
+not the evidence; the flow check is.
+
+### Gates, re-run after the round
+
+- All four headless batteries (solve 1337 by 5 levels,
+  solve 424242 by 10, looptest, combattest), two runs each:
+  byte-identical across runs, and byte-identical to the
+  pre-round baselines captured before any edit. Outcome
+  equivalence with the pre-round build is therefore exact,
+  stronger than the integration round's summary-level bar.
+- Tick cost: 0.163 us per tick measured tonight on a
+  throttled bench (about 6.1M ticks per second against 256
+  needed); the sim sources are untouched by this round.
+- The exe imports only KERNEL32, USER32, GDI32, WINMM and
+  msvcrt (WINMM is the audio output, new this round).
+
+### Honest limits
+
+- Native confirmation of the audio waits for Sunday's
+  workstation session: Wine is broken on this bench, so the
+  waveOut path is verified by inspection and by the
+  headless rehearsal of the same producer, ring and drain
+  code, not by a native run. The same session is the first
+  run with JD's DOOM2.WAD, whose MUS lumps will be the MUS
+  parser's first real-world test (it is validated on a
+  hand-built stream; Freedoom's lumps are all SMF).
+- The X11 front end is silent. It runs the same sim and
+  prints the same logs through the same latch, without the
+  audio thread, rather than faking parity.
+- The music loop restarts the song at its end plus the
+  two-second decay tail; there is no crossfade. A level
+  whose WAD carries no lump from the rotation is silent for
+  that level.
+
 ## Layout
 
 ```

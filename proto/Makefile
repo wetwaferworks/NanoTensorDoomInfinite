@@ -7,8 +7,8 @@ CC      ?= cc
 CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra
 LDLIBS   = -lm
 
-CORE = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/pngw.c ../gen/genlib.c
-FRONT = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/hud.c ../gen/genlib.c
+CORE = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/pngw.c src/input.c src/audio.c src/song.c src/midi.c src/mus.c src/genmidi.c src/opl.c ../gen/genlib.c
+FRONT = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/hud.c src/input.c src/audio.c src/song.c src/midi.c src/mus.c src/genmidi.c src/opl.c ../gen/genlib.c
 GENINC = -I../gen
 
 # X11 front end, when the OS-shipped Xlib headers are present.
@@ -30,7 +30,7 @@ wadtool: src/wadtool.c src/wad.c src/img.c src/pngw.c
 	$(CC) $(CFLAGS) -o $@ src/wadtool.c src/wad.c src/img.c src/pngw.c $(LDLIBS)
 
 headless: src/headless.c $(CORE)
-	$(CC) $(CFLAGS) $(GENINC) -o $@ src/headless.c $(CORE) $(LDLIBS)
+	$(CC) $(CFLAGS) $(GENINC) -o $@ src/headless.c $(CORE) $(LDLIBS) -lpthread
 
 doom_x11: src/x11_main.c $(FRONT)
 ifeq ($(X11_LIBS),)
@@ -39,15 +39,16 @@ else
 	$(CC) $(CFLAGS) $(GENINC) -o $@ src/x11_main.c $(FRONT) $(X11_LIBS) $(LDLIBS)
 endif
 
-# The Windows exe: Win32 API only (kernel32, user32, gdi32),
-# libgcc linked statically so the exe carries no runtime DLL
-# of its own and imports only operating system DLLs.
+# The Windows exe: Win32 API only (kernel32, user32, gdi32,
+# winmm for the audio output), libgcc linked statically so
+# the exe carries no runtime DLL of its own and imports only
+# operating system DLLs.
 doom_win.exe: src/win32_main.c $(FRONT)
 ifeq ($(MINGW),)
 	@echo "MinGW cross compiler not found: skipping doom_win.exe."
 	@echo "Any MinGW gcc targeting Windows can build src/win32_main.c directly."
 else
-	$(MINGW) -O2 -std=gnu11 -Wall -Wextra $(GENINC) -o $@ src/win32_main.c $(FRONT) -lgdi32 -luser32 -static-libgcc $(LDLIBS)
+	$(MINGW) -O2 -std=gnu11 -Wall -Wextra $(GENINC) -o $@ src/win32_main.c $(FRONT) -lgdi32 -luser32 -lwinmm -static-libgcc $(LDLIBS)
 endif
 
 frames: headless

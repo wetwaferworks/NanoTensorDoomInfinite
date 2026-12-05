@@ -39,6 +39,10 @@
    Usage:
      doom_win.exe <wad> <level> [--3d|--raycast] [--test N]
      doom_win.exe <wad> --seed N [--3d|--raycast] [--test N]
+     Either form also takes [--record <file>]: every tick the
+     sim consumes is written to the file as a tick-indexed
+     input record (see input.h), replayable tick for tick
+     through the headless driver's --replay mode (P3).
    With no arguments at all (a double-click in the play
    folder), the WAD is looked for next to the exe: a WAD the
    player owns and drops there wins over the bundled one
@@ -54,6 +58,13 @@
    (and pitches the view under the 3D renderer) and the left
    button fires; Esc quits and releases it.
 
+   SOUND (P2): the loaded WAD's music plays per level through
+   the sound module (audio.c): the synth renders on its own
+   thread into a lock-free ring buffer, this loop only drains
+   the ring into waveOut, and the sim never waits on any of
+   it. M toggles mute. Effects (pistol, door, pickup) come
+   from the WAD's own DS* samples.
+
    --test N runs N frames with scripted motion through the
    real loop (window included), prints "win test ok" and
    exits 0. */
@@ -62,6 +73,7 @@
 #include <string.h>
 #include <math.h>
 #include <windows.h>
+#include <mmsystem.h>
 #include "wad.h"
 #include "level.h"
 #include "engine.h"
@@ -70,6 +82,8 @@
 #include "genlib.h"
 #include "img.h"
 #include "hud.h"
+#include "input.h"
+#include "audio.h"
 #include "build_stamp.h"
 
 #ifndef M_PI
@@ -85,6 +99,13 @@
 /* ---------------------------------------------------------------- */
 
 static game_t *g_game;
+
+/* The sound module (P2). Owned by main; the event callback
+   below hooks it with the module's atomic-only calls, which
+   is the whole of the sim's contact with audio: a track
+   request per level, an effect per shot, door and pickup.
+   The audio thread does everything else. */
+static audio_engine *g_audio = NULL;
 
 /* Frames of "LEVEL N" banner still to show. Set by the event
    callback on EV_LEVEL_START, counted down once per rendered
@@ -105,13 +126,20 @@ static void win_log_event(void *ctx, int ev, int a, int b)
     switch (ev) {
     case EV_LEVEL_START:
         g_banner_frames = 60; /* two seconds at 30 fps */
+        audio_request_track(g_audio, a);
         printf("event LEVEL_START level=%d gen=%d w=%d h=%d wall=%s door=%s enemy=%s\n",
                a, b, g->lv.w, g->lv.h, g->lv.wall_tex, g->lv.door_tex,
                g->lv.enemy_sprite);
         break;
-    case EV_KEY:            printf("event KEY level=%d\n", g->level_no); break;
-    case EV_DOOR_OPEN:      printf("event DOOR_OPEN level=%d cell=%d,%d\n", g->level_no, a, b); break;
-    case EV_HEAL:           printf("event HEAL health=%d\n", a); break;
+    case EV_KEY:
+        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        printf("event KEY level=%d\n", g->level_no); break;
+    case EV_DOOR_OPEN:
+        audio_sfx(g_audio, AUDIO_SFX_DOOR);
+        printf("event DOOR_OPEN level=%d cell=%d,%d\n", g->level_no, a, b); break;
+    case EV_HEAL:
+        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        printf("event HEAL health=%d\n", a); break;
     case EV_DAMAGE:
         g_grimace_frames = 15;
         printf("event DAMAGE health=%d armor=%d\n", a, b);
@@ -123,12 +151,18 @@ static void win_log_event(void *ctx, int ev, int a, int b)
                b == -1 ? "PARSE" : b == -2 ? "REVERIFY"
                                            : gen_verify_name(b));
         break;
-    case EV_SHOT:           printf("event SHOT ammo=%d\n", a); break;
+    case EV_SHOT:
+        audio_sfx(g_audio, AUDIO_SFX_PISTOL);
+        printf("event SHOT ammo=%d\n", a); break;
     case EV_DRYFIRE:        printf("event DRYFIRE\n"); break;
     case EV_ENEMY_HIT:      printf("event ENEMY_HIT enemy=%d enemy_health=%d\n", a, b); break;
     case EV_ENEMY_DOWN:     printf("event ENEMY_DOWN enemy=%d\n", a); break;
-    case EV_AMMO_PICKUP:    printf("event AMMO_PICKUP ammo=%d\n", a); break;
-    case EV_ARMOR_PICKUP:   printf("event ARMOR_PICKUP armor=%d\n", a); break;
+    case EV_AMMO_PICKUP:
+        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        printf("event AMMO_PICKUP ammo=%d\n", a); break;
+    case EV_ARMOR_PICKUP:
+        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        printf("event ARMOR_PICKUP armor=%d\n", a); break;
     default: break;
     }
     fflush(stdout);
@@ -153,7 +187,9 @@ static int g_running = 1;
 /* at a tick boundary: the game core never sees the mouse.     */
 /* ---------------------------------------------------------------- */
 
-#define MOUSE_SENS 0.0025 /* radians per raw count, yaw and pitch */
+#define MOUSE_SENS 0.0025 /* radians per raw count (kept for the
+                             header notes; the conversion itself
+                             lives in input.c as INPUT_MOUSE_SENS) */
 
 static int g_captured = 0;   /* mouse captured for looking */
 static long g_mouse_dx = 0;  /* raw counts since the last sample */
@@ -411,65 +447,158 @@ static int key_down(int vk)
 /* ---------------------------------------------------------------- */
 /* The input latch and the sim step                                */
 /*                                                                 */
-/* The latch is the only input the sim ever sees. The sampler  */
-/* runs at the BEGINNING of the main loop and again at the END   */
-/* of the main loop; each sample snapshots the keys and drains */
-/* the accumulated raw mouse counts into the latch. A tick     */
-/* consumes the latch exactly as it stands at the tick         */
-/* boundary: fire first, then the mouse (yaw, and pitch under  */
-/* the 3D renderer), then the keyboard turn, then the move,    */
-/* the same order the headless scripted driver uses. Mouse     */
-/* counts are consumed by the first tick that runs after they  */
-/* were latched, so a burst of motion lands on one tick and    */
-/* none is ever applied twice.                                 */
+/* The latch is the shared tick-indexed latch of input.c (P3):   */
+/* the only input the sim ever sees, and the record every tick   */
+/* can be written from. The sampler runs at the BEGINNING of     */
+/* the main loop and again at the END of the main loop; each     */
+/* sample snapshots the keys (quantized to milli-units) and      */
+/* drains the accumulated raw mouse counts into the latch. A     */
+/* tick consumes the latch exactly as it stands at the tick      */
+/* boundary through input_apply_tick: fire first, then the       */
+/* mouse (yaw, and pitch under the 3D renderer), then the        */
+/* keyboard turn, then the move, the same order the headless     */
+/* scripted driver uses. Mouse counts are consumed by the first  */
+/* tick that runs after they were latched, so a burst of motion  */
+/* lands on one tick and none is ever applied twice.             */
 /* ---------------------------------------------------------------- */
 
-typedef struct {
-    double fwd, strafe, turn, speed;
-    int fire;
-    long mouse_dx, mouse_dy;
-} input_t;
+static input_latch_t g_latch;
 
-static input_t g_latch;
+/* The session input record (--record): every consumed tick,
+   written as it is consumed. */
+static FILE *g_record_fp = NULL;
+static long g_record_tick = 0;
 
-static void sample_input(input_t *in)
+static void sample_input(void)
 {
-    in->fwd = 0.0;
-    in->strafe = 0.0;
-    in->turn = 0.0;
-    in->speed = key_down(VK_SHIFT) ? 5.4 : 3.2;
-    if (key_down('W') || key_down(VK_UP)) in->fwd += 1;
-    if (key_down('S') || key_down(VK_DOWN)) in->fwd -= 1;
-    if (key_down('A')) in->strafe -= 1;
-    if (key_down('D')) in->strafe += 1;
-    if (key_down(VK_LEFT) || key_down('Q')) in->turn -= 1;
-    if (key_down(VK_RIGHT) || key_down('E')) in->turn += 1;
-    in->fire = key_down(VK_SPACE) || key_down('F') || g_mouse_fire;
-    in->mouse_dx += g_mouse_dx;
+    tick_input_t keys;
+    long dx, dy;
+    memset(&keys, 0, sizeof(keys));
+    keys.speed_m = input_quantize(key_down(VK_SHIFT) ? 5.4 : 3.2);
+    if (key_down('W') || key_down(VK_UP)) keys.fwd_m += 1000;
+    if (key_down('S') || key_down(VK_DOWN)) keys.fwd_m -= 1000;
+    if (key_down('A')) keys.strafe_m -= 1000;
+    if (key_down('D')) keys.strafe_m += 1000;
+    if (key_down(VK_LEFT) || key_down('Q')) keys.turn_m -= 1000;
+    if (key_down(VK_RIGHT) || key_down('E')) keys.turn_m += 1000;
+    keys.fire = key_down(VK_SPACE) || key_down('F') || g_mouse_fire;
+    dx = g_mouse_dx;
     g_mouse_dx = 0;
-    in->mouse_dy += g_mouse_dy;
+    dy = g_mouse_dy;
     g_mouse_dy = 0;
+    input_latch_sample(&g_latch, &keys, dx, dy);
     if (key_down(VK_ESCAPE)) g_running = 0;
 }
 
-static void sim_tick_latched(game_t *g, input_t *in)
+/* Consume one tick from the latch, record it if asked, and
+   apply it. The one path every tick in this front end takes,
+   live or scripted. */
+static void run_tick(game_t *g)
 {
-    double dx, dy, vx, vy;
-    if (in->fire) game_fire(g);
-    if (in->mouse_dx != 0 || in->mouse_dy != 0) {
-        g->pl.angle += (double)in->mouse_dx * MOUSE_SENS;
-        g->pl.pitch -= (double)in->mouse_dy * MOUSE_SENS;
-        if (g->pl.pitch > 1.35) g->pl.pitch = 1.35;
-        if (g->pl.pitch < -1.35) g->pl.pitch = -1.35;
-        in->mouse_dx = 0;
-        in->mouse_dy = 0;
+    tick_input_t eff = input_latch_consume(&g_latch);
+    if (g_record_fp) {
+        input_record_tick(g_record_fp, g_record_tick, &eff);
+        g_record_tick++;
     }
-    g->pl.angle += in->turn * 2.4 * GAME_TICK_DT;
-    dx = cos(g->pl.angle);
-    dy = sin(g->pl.angle);
-    vx = (dx * in->fwd - dy * in->strafe) * in->speed;
-    vy = (dy * in->fwd + dx * in->strafe) * in->speed;
-    game_tick(g, vx, vy);
+    input_apply_tick(g, &eff);
+}
+
+/* ---------------------------------------------------------------- */
+/* Audio output (P2): the producer thread and the waveOut drain.   */
+/*                                                                 */
+/* The producer thread does nothing but call audio_produce: it   */
+/* owns the song parsing and the synth, and renders into the     */
+/* module's lock-free ring. This main loop is the consumer:      */
+/* whenever a waveOut buffer comes back done, it is refilled     */
+/* from the ring with audio_drain (which serves silence rather   */
+/* than ever making anyone wait) and written again. If waveOut   */
+/* cannot be opened, the game runs silent and nothing else       */
+/* changes.                                                      */
+/* ---------------------------------------------------------------- */
+
+#define WBUF_FRAMES 2048
+#define WBUF_COUNT 4
+
+static HWAVEOUT g_wo = NULL;
+static WAVEHDR g_whdr[WBUF_COUNT];
+static short g_wbuf[WBUF_COUNT][WBUF_FRAMES * 2];
+static HANDLE g_audio_thread = NULL;
+static volatile LONG g_audio_stop = 0;
+
+static DWORD WINAPI audio_thread_proc(LPVOID param)
+{
+    (void)param;
+    while (!g_audio_stop) {
+        if (audio_produce(g_audio) == 0)
+            Sleep(10); /* ring full: the consumer sets the pace */
+    }
+    return 0;
+}
+
+static void audio_out_start(void)
+{
+    WAVEFORMATEX wf;
+    int i;
+    memset(&wf, 0, sizeof(wf));
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 2;
+    wf.nSamplesPerSec = AUDIO_SR;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 4;
+    wf.nAvgBytesPerSec = AUDIO_SR * 4;
+    if (waveOutOpen(&g_wo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) !=
+        MMSYSERR_NOERROR) {
+        g_wo = NULL;
+        printf("doom_win: no audio output device; running silent\n");
+        return;
+    }
+    for (i = 0; i < WBUF_COUNT; i++) {
+        memset(&g_whdr[i], 0, sizeof(g_whdr[i]));
+        g_whdr[i].lpData = (LPSTR)g_wbuf[i];
+        g_whdr[i].dwBufferLength = WBUF_FRAMES * 4;
+        waveOutPrepareHeader(g_wo, &g_whdr[i], sizeof(g_whdr[i]));
+        audio_drain(g_audio, g_wbuf[i], WBUF_FRAMES);
+        waveOutWrite(g_wo, &g_whdr[i], sizeof(g_whdr[i]));
+    }
+    g_audio_stop = 0;
+    g_audio_thread = CreateThread(NULL, 0, audio_thread_proc, NULL,
+                                  0, NULL);
+    if (!g_audio_thread)
+        printf("doom_win: audio thread failed to start; running silent\n");
+}
+
+/* Refill any finished waveOut buffers from the ring. Called
+   once per main-loop iteration; a buffer that is still playing
+   is simply left alone. */
+static void audio_out_pump(void)
+{
+    int i;
+    if (!g_wo) return;
+    for (i = 0; i < WBUF_COUNT; i++) {
+        if (g_whdr[i].dwFlags & WHDR_DONE) {
+            g_whdr[i].dwFlags &= ~WHDR_DONE;
+            audio_drain(g_audio, g_wbuf[i], WBUF_FRAMES);
+            waveOutWrite(g_wo, &g_whdr[i], sizeof(g_whdr[i]));
+        }
+    }
+}
+
+static void audio_out_stop(void)
+{
+    int i;
+    if (g_audio_thread) {
+        g_audio_stop = 1;
+        WaitForSingleObject(g_audio_thread, 2000);
+        CloseHandle(g_audio_thread);
+        g_audio_thread = NULL;
+    }
+    if (g_wo) {
+        waveOutReset(g_wo);
+        for (i = 0; i < WBUF_COUNT; i++)
+            waveOutUnprepareHeader(g_wo, &g_whdr[i], sizeof(g_whdr[i]));
+        waveOutClose(g_wo);
+        g_wo = NULL;
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -557,15 +686,20 @@ int main(int argc, char **argv)
     int scene_level = -1;
     double acc = 0.0, render_acc = 0.0;
     LARGE_INTEGER freq, last, now;
+    const char *recordpath = NULL;
     char *fargv[64];
     int fargc = 0;
     int i;
 
-    /* renderer flags are stripped wherever they appear; what
-       remains is the classic positional argument list */
+    /* renderer flags and --record are stripped wherever they
+       appear; what remains is the classic positional list */
     for (i = 0; i < argc && fargc < 64; i++) {
         if (strcmp(argv[i], "--3d") == 0) { g_use3d = 1; continue; }
         if (strcmp(argv[i], "--raycast") == 0) { g_use3d = 0; continue; }
+        if (strcmp(argv[i], "--record") == 0) {
+            if (i + 1 < argc) recordpath = argv[++i];
+            continue;
+        }
         fargv[fargc++] = argv[i];
     }
     argc = fargc;
@@ -631,6 +765,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "doom_win: cannot load WAD %s\n", wadpath);
         return 1;
     }
+    /* The sound module binds to the loaded WAD now, so the
+       level 1 track request (fired by game init, below) lands
+       on a live engine. No thread yet: the output side starts
+       once the window is up. */
+    g_audio = audio_init(&wad);
+    if (!g_audio)
+        printf("doom_win: sound module unavailable; running silent\n");
     if (hud_art_load(&wad, &g_hudart) != 0)
         printf("doom_win: no ST* status bar art in this WAD;"
                " drawn HUD instead\n");
@@ -672,6 +813,21 @@ int main(int argc, char **argv)
     printf("doom_win: renderer: %s, sim %d TPS, frames 30 fps\n",
            (g_use3d && g_sc3 && scene3d_has_walls(g_sc3)) ? "3D" : "DDA",
            GAME_TICK_RATE);
+
+    if (recordpath) {
+        g_record_fp = fopen(recordpath, "w");
+        if (!g_record_fp) {
+            fprintf(stderr, "doom_win: cannot open record file %s\n",
+                    recordpath);
+        } else if (input_record_header(g_record_fp, use_seed, seed,
+                                        levelpath) != 0) {
+            fprintf(stderr, "doom_win: cannot write record header\n");
+            fclose(g_record_fp);
+            g_record_fp = NULL;
+        } else {
+            printf("doom_win: recording input to %s\n", recordpath);
+        }
+    }
 
     fb = img_new(VW, VH);
     if (!fb) {
@@ -735,6 +891,11 @@ int main(int argc, char **argv)
     }
     printf("doom_win: click the game window to capture the mouse;"
            " Esc quits\n");
+    if (g_audio) {
+        audio_out_start();
+        printf("doom_win: sound on (M mutes); music and effects"
+               " come from the loaded WAD\n");
+    }
 
     memset(&g_bmi, 0, sizeof(g_bmi));
     g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -744,9 +905,11 @@ int main(int argc, char **argv)
     g_bmi.bmiHeader.biBitCount = 32;
     g_bmi.bmiHeader.biCompression = BI_RGB;
 
-    memset(&g_latch, 0, sizeof(g_latch));
+    input_latch_reset(&g_latch);
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&last);
+    {
+        int m_prev = 0;
     while (g_running) {
         MSG msg;
         double dt;
@@ -773,20 +936,33 @@ int main(int argc, char **argv)
                Eight ticks at 256 TPS cover about the ground
                the old two ticks at 60 TPS did. */
             int n;
-            memset(&g_latch, 0, sizeof(g_latch));
-            g_latch.turn = 0.6;
-            g_latch.fwd = 1.0;
-            g_latch.speed = 3.2;
+            tick_input_t keys;
+            memset(&keys, 0, sizeof(keys));
+            keys.turn_m = 600;
+            keys.fwd_m = 1000;
+            keys.speed_m = 3200;
+            input_latch_sample(&g_latch, &keys, 0, 0);
             for (n = 0; n < 8; n++)
-                sim_tick_latched(&g, &g_latch);
+                run_tick(&g);
         } else {
             /* sample at the BEGINNING of the loop */
-            sample_input(&g_latch);
+            sample_input();
+            /* the mute key, edge-triggered, front-end state
+               only: the sim never hears about it */
+            {
+                int m_now = key_down('M');
+                if (m_now && !m_prev && g_audio) {
+                    audio_set_muted(g_audio, !audio_muted(g_audio));
+                    printf("doom_win: sound %s\n",
+                           audio_muted(g_audio) ? "muted" : "on");
+                }
+                m_prev = m_now;
+            }
             /* fixed-step accumulator at 256 TPS: the sim only
                ever sees whole ticks of latched input */
             acc += dt;
             while (acc >= GAME_TICK_DT && ticks < 256) {
-                sim_tick_latched(&g, &g_latch);
+                run_tick(&g);
                 acc -= GAME_TICK_DT;
                 ticks++;
             }
@@ -794,8 +970,11 @@ int main(int argc, char **argv)
             /* sample again at the END of the loop: input that
                arrived while the sim ran is latched now and
                consumed by the next ticks */
-            sample_input(&g_latch);
+            sample_input();
             mouse_clip(hwnd);
+            /* finished waveOut buffers are refilled from the
+               audio ring; this never waits (see audio.h) */
+            audio_out_pump();
         }
 
         /* a chained level brings new art with it */
@@ -855,13 +1034,23 @@ int main(int argc, char **argv)
 
         if (test_frames <= 0) Sleep(1);
     }
+    } /* m_prev scope */
 
+    audio_out_stop();
+    if (g_record_fp) {
+        fclose(g_record_fp);
+        g_record_fp = NULL;
+        printf("doom_win: input record closed, %ld ticks\n",
+               g_record_tick);
+    }
     mouse_release(); /* no-op unless the mouse is captured */
     DestroyWindow(hwnd);
     img_free(fb);
     scene3d_free(g_sc3);
     scene_free(&sc);
     game_free(&g);
+    audio_shutdown(g_audio);
+    g_audio = NULL;
     hud_art_free(&g_hudart);
     wad_free(&wad);
     if (test_frames > 0) {

@@ -38,6 +38,11 @@
    Controls: W/S or Up/Down walk, A/D strafe, Left/Right or
    Q/E turn, Space or F fire, Shift run, Esc quit.
 
+   SOUND: this front end is silent (P2). The sound module is
+   integrated in the Win32 front end; X11 keeps the same sim
+   and the same logs, without the audio thread, rather than
+   faking parity.
+
    --test N runs N frames with scripted motion through the
    real loop (window included), prints "x11 test ok" and
    exits 0. */
@@ -58,6 +63,7 @@
 #include "genlib.h"
 #include "img.h"
 #include "hud.h"
+#include "input.h"
 #include "build_stamp.h"
 
 #ifndef M_PI
@@ -135,59 +141,49 @@ static int key_pressed(const char keys[32], KeyCode kc)
 }
 
 /* ---------------------------------------------------------------- */
-/* The input latch and the sim step: the latch is the only     */
-/* input the sim ever sees. The sampler runs at the BEGINNING    */
-/* of the main loop and again at the END of it; a tick consumes  */
-/* the latch exactly as it stands at the tick boundary (fire,    */
-/* turn, move: the headless scripted driver's order). This       */
-/* front end has no mouse, so the latch carries keys only.       */
-/* ---------------------------------------------------------------- */
+/* The input latch and the sim step: the latch is the shared
+   tick-indexed latch of input.c (P3), the same one the Win32
+   front end consumes. The sampler runs at the BEGINNING of
+   the main loop and again at the END of it; a tick consumes
+   the latch exactly as it stands at the tick boundary through
+   input_apply_tick (fire, turn, move: the headless scripted
+   driver's order). This front end has no mouse, so the latch
+   carries keys only and the mouse fields stay zero. */
 
-typedef struct {
-    double fwd, strafe, turn, speed;
-    int fire;
-} input_t;
-
-static input_t g_latch;
+static input_latch_t g_latch;
 
 static Display *g_dpy;
 static KeyCode kc_w, kc_a, kc_s, kc_d, kc_up, kc_down, kc_left, kc_right;
 static KeyCode kc_q, kc_e, kc_shl, kc_shr, kc_space, kc_f, kc_esc;
 static int g_running = 1;
 
-static void sample_input(input_t *in)
+static void sample_input(void)
 {
     char keys[32];
+    tick_input_t k;
     XQueryKeymap(g_dpy, keys);
-    in->fwd = 0.0;
-    in->strafe = 0.0;
-    in->turn = 0.0;
-    in->speed = (key_pressed(keys, kc_shl) ||
-                 key_pressed(keys, kc_shr)) ? 5.4 : 3.2;
+    memset(&k, 0, sizeof(k));
+    k.speed_m = input_quantize((key_pressed(keys, kc_shl) ||
+                                key_pressed(keys, kc_shr)) ? 5.4 : 3.2);
     if (key_pressed(keys, kc_w) || key_pressed(keys, kc_up))
-        in->fwd += 1;
+        k.fwd_m += 1000;
     if (key_pressed(keys, kc_s) || key_pressed(keys, kc_down))
-        in->fwd -= 1;
-    if (key_pressed(keys, kc_a)) in->strafe -= 1;
-    if (key_pressed(keys, kc_d)) in->strafe += 1;
+        k.fwd_m -= 1000;
+    if (key_pressed(keys, kc_a)) k.strafe_m -= 1000;
+    if (key_pressed(keys, kc_d)) k.strafe_m += 1000;
     if (key_pressed(keys, kc_left) || key_pressed(keys, kc_q))
-        in->turn -= 1;
+        k.turn_m -= 1000;
     if (key_pressed(keys, kc_right) || key_pressed(keys, kc_e))
-        in->turn += 1;
-    in->fire = key_pressed(keys, kc_space) || key_pressed(keys, kc_f);
+        k.turn_m += 1000;
+    k.fire = key_pressed(keys, kc_space) || key_pressed(keys, kc_f);
+    input_latch_sample(&g_latch, &k, 0, 0);
     if (key_pressed(keys, kc_esc)) g_running = 0;
 }
 
-static void sim_tick_latched(game_t *g, input_t *in)
+static void run_tick(game_t *g)
 {
-    double dx, dy, vx, vy;
-    if (in->fire) game_fire(g);
-    g->pl.angle += in->turn * 2.4 * GAME_TICK_DT;
-    dx = cos(g->pl.angle);
-    dy = sin(g->pl.angle);
-    vx = (dx * in->fwd - dy * in->strafe) * in->speed;
-    vy = (dy * in->fwd + dx * in->strafe) * in->speed;
-    game_tick(g, vx, vy);
+    tick_input_t eff = input_latch_consume(&g_latch);
+    input_apply_tick(g, &eff);
 }
 
 /* ---------------------------------------------------------------- */
@@ -422,7 +418,7 @@ int main(int argc, char **argv)
     kc_f = XKeysymToKeycode(dpy, XK_f);
     kc_esc = XKeysymToKeycode(dpy, XK_Escape);
 
-    memset(&g_latch, 0, sizeof(g_latch));
+    input_latch_reset(&g_latch);
     last = now_seconds();
     while (running) {
         double dt;
@@ -456,25 +452,27 @@ int main(int argc, char **argv)
                frame, no wall clock input (about the ground
                the old two ticks at 60 TPS covered) */
             int n;
-            memset(&g_latch, 0, sizeof(g_latch));
-            g_latch.turn = 0.6;
-            g_latch.fwd = 1.0;
-            g_latch.speed = 3.2;
+            tick_input_t keys;
+            memset(&keys, 0, sizeof(keys));
+            keys.turn_m = 600;
+            keys.fwd_m = 1000;
+            keys.speed_m = 3200;
+            input_latch_sample(&g_latch, &keys, 0, 0);
             for (n = 0; n < 8; n++)
-                sim_tick_latched(&g, &g_latch);
+                run_tick(&g);
         } else {
             /* sample at the BEGINNING of the loop */
-            sample_input(&g_latch);
+            sample_input();
             if (!g_running) running = 0;
             acc += dt;
             while (acc >= GAME_TICK_DT && ticks < 256) {
-                sim_tick_latched(&g, &g_latch);
+                run_tick(&g);
                 acc -= GAME_TICK_DT;
                 ticks++;
             }
             if (ticks == 256) acc = 0.0; /* drop time, never spiral */
             /* sample again at the END of the loop */
-            sample_input(&g_latch);
+            sample_input();
             if (!g_running) running = 0;
         }
 

@@ -118,6 +118,22 @@ tested, and code reviewed:
   renders byte-identically forever. Outcome equivalence
   with the pre-integration build is gated and exact.
   Details in `proto/PROTO.md`.
+- **Sound is in the game, and sessions are replayable**
+  (P2 + P3, December 4, 2026, night): the soundlab engine
+  is integrated as a sound module (the WAD's own music per
+  level through a GENMIDI FM synth, plus the pistol, door
+  and pickup samples), rendered on its own thread into a
+  lock-free ring buffer; the sim thread's whole contact
+  with audio is atomic-only calls, and the battery proves
+  event logs with audio on and off are byte-identical.
+  Every interactive input, mouse look and firing included,
+  is now quantized into a tick-indexed input record the sim
+  consumes at tick boundaries: a session can be recorded
+  (`--record`) and replayed through the headless driver,
+  and the live and replay event logs are byte-identical.
+  All four determinism batteries are byte-identical to the
+  pre-round build. The X11 front end stays silent by
+  design. Details in `proto/PROTO.md`.
 - A **demo capture mode** films the solver playing whole
   levels in the real engine; the GIF at the top of this README
   is seed 1337, captured frame by frame from the headless
@@ -385,6 +401,13 @@ full credits in `proto/assets/CREDITS.txt`.
 **JD (David Rittenhouse)**, Wet Wafer Works: initial direction
 and the original idea, including the design constraint that
 every level must have structure (keys, locked doors, and exits).
+
+**Gizmo (Astra 6.2)**: creative direction. His P1 to P6
+research lanes sequenced the build rounds, he coined DIPG
+(Deterministic Intelligence-based Procedural Generation),
+and his constitutional review tradition of guidance shaped
+how the work is directed. He provided a lot of insight and
+input throughout.
 
 ## License
 
