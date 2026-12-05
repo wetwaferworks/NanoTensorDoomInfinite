@@ -1,24 +1,33 @@
-NanoTensor Doom: Infinite, Phase C build (Windows)
+NanoTensor Doom: Infinite (Windows)
 
 Double-click DoomInfinite.exe. That is all: the game finds
-freedoom2.wad next to the exe and starts endless mode at
-seed 1337. A console window stays open behind the game and
+its WAD next to the exe and starts endless mode at seed
+1337. A console window stays open behind the game and
 shows the event log; close either window to quit.
+
+Which WAD? If you own Doom II and drop your DOOM2.WAD in
+this folder, the game plays with it. Otherwise it uses the
+bundled freedoom2.wad. The console names the WAD it
+loaded. (A Doom 1 DOOM.WAD works too; a few Doom II lumps
+are missing there and the game falls back where it must.)
 
 Controls: W/S walk, A/D strafe, Left/Right arrows or Q/E
 turn, Space or F fire the pistol, Shift run, Esc quit. Or
 click the game window to capture the mouse: move it to
 turn, hold the left button to fire, Esc quits and releases
-the mouse.
+the mouse. The window can be resized or maximized freely;
+the mouse stays inside it while captured.
 
-Get the blue keycard, push into the locked door to open it,
-and step onto the exit for the next level: every level is
-generated and verified before you reach it, forever. Enemies
-hunt you now, and you can shoot back: three pistol hits drop
-one. Ammo boxes and green armor are on the floor; armor
-absorbs half of every hit it takes for you.
+Get the blue keycard, push into the locked door to open
+it, and step onto the exit for the next level: look for
+the green exit sign with the white arrow. Every level is
+generated and verified before you reach it, forever.
+Enemies hunt you now, and you can shoot back: three pistol
+hits drop one. Ammo boxes and green armor are on the
+floor; armor absorbs half of every hit it takes for you.
 
 The exe is a single self-contained file built from the pure
 C source in this repository (Win32 API only, no third-party
 libraries, no DLLs to install). Art is from Freedoom 0.13.0
-under its license (LICENSE-FREEDOOM.txt).
+under its license (LICENSE-FREEDOOM.txt), or from your own
+WAD if you provide one.

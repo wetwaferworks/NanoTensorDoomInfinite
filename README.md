@@ -81,6 +81,21 @@ tested, and code reviewed:
   `docs/p2-loop.png`, `docs/p2-rooms.png`,
   `docs/p2-secret.png`. Details in `gen/GEN.md` and
   `proto/PROTO.md`.
+- **Playtest fixes and your own WAD** (December 4, 2026,
+  night): JD's first hands-on session found three issues, all
+  fixed. The Win32 window now repaints and letterboxes
+  correctly at any size (it used to blit to one fixed
+  rectangle and leave stale pixels outside it); the captured
+  mouse is confined to the window for real (clip applied on
+  capture, on resize, move and focus, released on focus
+  loss); and the exit is marked in the world with a green
+  sign and floor pad, with a "LEVEL N" banner at each level
+  start, so stepping on the exit no longer feels like a
+  random teleport. The double-click loader also accepts a
+  WAD you own: drop a `DOOM2.WAD` next to the exe and the
+  game plays with it (see "Using your own Doom WAD"
+  below). The headless battery is byte-identical to the
+  Phase D build. Details in `proto/PROTO.md`.
 - A **demo capture mode** films the solver playing whole
   levels in the real engine; the GIF at the top of this README
   is seed 1337, captured frame by frame from the headless
@@ -216,6 +231,20 @@ source in this repository: Win32 API only, importing nothing
 but KERNEL32, USER32, GDI32 and the system C runtime, all part
 of Windows itself. There is no DLL to copy and nothing to
 install.
+
+### Using your own Doom WAD (optional)
+
+The game ships with Freedoom and needs nothing else. But if
+you own Doom II (Steam, GOG, or a disc in a drawer), you can
+play with id's original art instead: copy your `DOOM2.WAD`
+next to `DoomInfinite.exe`, in the same folder, and
+double-click. The game looks there first, in the order
+DOOM2.WAD, doom2.wad, DOOM.WAD, doom.wad, and only then
+falls back to the bundled `freedoom2.wad`; the console names
+the WAD it loaded. A Doom 1 `DOOM.WAD` works too, with a few
+Doom II lumps missing (the game names what it cannot find
+and falls back gracefully). Your WAD stays yours: the game
+only reads it, and no part of it is in this repository.
 
 ### Windows: build from source (optional)
 

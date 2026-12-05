@@ -101,6 +101,11 @@ static int level_parse(char **lines, int nlines, level *lv)
                 lv->startx = x + 0.5;
                 lv->starty = y + 0.5;
             }
+            if (c == 'X') {
+                lv->exitx = x + 0.5;
+                lv->exity = y + 0.5;
+                lv->has_exit = 1;
+            }
             if (c == 'E' || c == 'K' || c == 'H' || c == 'A' ||
                 c == 'R') {
                 entity *grown = (entity *)realloc(
@@ -114,6 +119,7 @@ static int level_parse(char **lines, int nlines, level *lv)
                 lv->ents[lv->nents].cooldown = 0;
                 lv->ents[lv->nents].health = 0;
                 lv->ents[lv->nents].step_timer = 0;
+                lv->ents[lv->nents].hit_flash = 0;
                 lv->nents++;
             }
         }
@@ -231,6 +237,9 @@ int level_clone(level *dst, const level *src)
     dst->h = src->h;
     dst->startx = src->startx;
     dst->starty = src->starty;
+    dst->exitx = src->exitx;
+    dst->exity = src->exity;
+    dst->has_exit = src->has_exit;
     strcpy(dst->wall_tex, src->wall_tex);
     strcpy(dst->door_tex, src->door_tex);
     strcpy(dst->enemy_sprite, src->enemy_sprite);

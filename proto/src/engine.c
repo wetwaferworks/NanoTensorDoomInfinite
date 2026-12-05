@@ -389,6 +389,88 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
             free(jobs);
         }
     }
+
+    /* Exit marker: the exit is a grid character, not an entity
+       (level.c), so nothing else in this renderer ever draws
+       it: without a marker it reads as plain floor, and
+       stepping onto it swaps the level with no visible cause,
+       which players experience as a random teleport. The
+       marker is a green sign on a post at the exit cell's
+       center, over a bright pad strip on the floor line, drawn
+       in screen space with the same per-column depth test as
+       the sprites and in fixed RGB, so it reads the same under
+       any WAD palette. Presentation only: nothing here feeds
+       the game, and the exit trigger stays exactly where it
+       always was (game.c, stepping onto the cell). */
+    if (lv->has_exit) {
+        double relx = lv->exitx - plv.x, rely = lv->exity - plv.y;
+        double invdet = 1.0 / (planex * diry - dirx * planey);
+        double trx = invdet * (diry * relx - dirx * rely);
+        double depth = invdet * (-planey * relx + planex * rely);
+        if (depth > 0.1) {
+            int cellh = (int)(H / depth); /* one cell, screen px */
+            int screenx = (int)((W / 2.0) * (1.0 + trx / depth));
+            int floorline = H / 2 + cellh / 2;
+            int panelw = cellh * 3 / 4, panelh = cellh / 2;
+            int postw = cellh / 16 + 1;
+            int padx = screenx - cellh / 2; /* pad spans the cell */
+            int padh = cellh / 20 + 1;
+            int px0 = screenx - postw / 2, px1 = px0 + postw;
+            int x0 = screenx - panelw / 2, x1 = x0 + panelw;
+            int y1 = floorline - cellh / 4; /* panel bottom edge */
+            int y0 = y1 - panelh;           /* panel top edge */
+            int sx, sy;
+            if (cellh > 8) {
+                /* floor pad */
+                for (sx = padx; sx < padx + cellh; sx++) {
+                    if (sx < 0 || sx >= W) continue;
+                    if (depth >= zbuf[sx]) continue;
+                    for (sy = floorline - padh; sy < floorline; sy++)
+                        if (sy >= 0 && sy < H)
+                            img_put(fb, sx, sy, 24, 160, 64);
+                }
+                /* post */
+                for (sx = px0; sx < px1; sx++) {
+                    if (sx < 0 || sx >= W) continue;
+                    if (depth >= zbuf[sx]) continue;
+                    for (sy = y1; sy < floorline - padh; sy++)
+                        if (sy >= 0 && sy < H)
+                            img_put(fb, sx, sy, 110, 110, 110);
+                }
+                /* panel: green field, white border, white
+                   downward arrow (the way out is down and
+                   through) */
+                for (sx = x0; sx < x1; sx++) {
+                    int u = sx - x0;
+                    if (sx < 0 || sx >= W) continue;
+                    if (depth >= zbuf[sx]) continue;
+                    for (sy = y0; sy < y1; sy++) {
+                        int v = sy - y0;
+                        int bw = panelh / 10 + 1;
+                        int cu = panelw / 2;
+                        int sw2 = panelw / 16 + 1;
+                        int white = 0;
+                        unsigned char r, g, b;
+                        if (sy < 0 || sy >= H) continue;
+                        if (u < bw || u >= panelw - bw ||
+                            v < bw || v >= panelh - bw)
+                            white = 1;
+                        else if (v >= panelh / 4 && v < panelh / 2 &&
+                                 u >= cu - sw2 && u < cu + sw2)
+                            white = 1; /* arrow shaft */
+                        else if (v >= panelh / 2 && v < 3 * panelh / 4) {
+                            int hw = sw2 + (3 * panelh / 4 - v) / 2;
+                            if (u >= cu - hw && u < cu + hw)
+                                white = 1; /* arrow head */
+                        }
+                        if (white) { r = 245; g = 245; b = 245; }
+                        else       { r = 24;  g = 176; b = 72; }
+                        img_put(fb, sx, sy, r, g, b);
+                    }
+                }
+            }
+        }
+    }
     free(zbuf);
 }
 

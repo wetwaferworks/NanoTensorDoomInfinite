@@ -14,9 +14,12 @@
      doom_win.exe <wad> <level> [--test N]
      doom_win.exe <wad> --seed N [--test N]
    With no arguments at all (a double-click in the play
-   folder), the WAD is looked for next to the exe, first as
-   freedoom2.wad, then as assets/freedoom2.wad, and endless
-   mode starts at seed 1337.
+   folder), the WAD is looked for next to the exe: a WAD the
+   player owns and drops there wins over the bundled one
+   (DOOM2.WAD, then doom2.wad, then DOOM.WAD, then doom.wad),
+   then freedoom2.wad, then assets/freedoom2.wad, and endless
+   mode starts at seed 1337. The game only ever reads a
+   player-supplied WAD; nothing of it ships with the game.
 
    Controls: W/S or Up/Down walk, A/D strafe, Left/Right or
    Q/E turn, Space or F fire, Shift run, Esc quit. Mouse:
@@ -54,12 +57,19 @@
 
 static game_t *g_game;
 
+/* Frames of "LEVEL N" banner still to show. Set by the event
+   callback on EV_LEVEL_START, counted down once per rendered
+   frame in the main loop. Presentation only: the headless
+   logs never see it. */
+static int g_banner_frames = 0;
+
 static void win_log_event(void *ctx, int ev, int a, int b)
 {
     game_t *g = g_game;
     (void)ctx;
     switch (ev) {
     case EV_LEVEL_START:
+        g_banner_frames = 120; /* about two seconds at 60 fps */
         printf("event LEVEL_START level=%d gen=%d w=%d h=%d wall=%s door=%s enemy=%s\n",
                a, b, g->lv.w, g->lv.h, g->lv.wall_tex, g->lv.door_tex,
                g->lv.enemy_sprite);
@@ -112,32 +122,21 @@ static int g_captured = 0;   /* mouse captured for looking */
 static long g_mouse_dx = 0;  /* raw counts since the last frame */
 static int g_mouse_fire = 0; /* left button held while captured */
 
-static void mouse_capture(HWND hwnd)
-{
-    if (g_captured) return;
-    SetCapture(hwnd);
-    ShowCursor(FALSE);
-    g_captured = 1;
-}
-
-static void mouse_release(void)
-{
-    if (!g_captured) return;
-    g_captured = 0;
-    g_mouse_fire = 0;
-    ClipCursor(NULL);
-    ReleaseCapture();
-    ShowCursor(TRUE);
-}
-
-/* Keep the cursor confined to the client area while captured;
-   called every frame, so a moved or resized window re-clips. */
+/* Keep the cursor confined to the client area while captured.
+   Called the moment capture engages, on every frame, and from
+   the window procedure whenever the window moves, resizes or
+   regains focus, so the clip can never go stale: a clip that
+   only lands a frame later, or one that survives a drag of
+   the window frame, leaves the cursor free on the desktop
+   while the game believes it is captured. */
 static void mouse_clip(HWND hwnd)
 {
     RECT rc;
     POINT tl, br;
     if (!g_captured) return;
     GetClientRect(hwnd, &rc);
+    if (rc.right <= rc.left || rc.bottom <= rc.top)
+        return; /* minimized: no area to confine to */
     tl.x = rc.left;
     tl.y = rc.top;
     br.x = rc.right;
@@ -151,9 +150,104 @@ static void mouse_clip(HWND hwnd)
     ClipCursor(&rc);
 }
 
+static void mouse_capture(HWND hwnd)
+{
+    if (g_captured) return;
+    SetCapture(hwnd);
+    ShowCursor(FALSE);
+    g_captured = 1;
+    mouse_clip(hwnd); /* confine NOW, not next frame */
+}
+
+static void mouse_release(void)
+{
+    if (!g_captured) return;
+    g_captured = 0;
+    g_mouse_fire = 0;
+    ClipCursor(NULL);
+    ReleaseCapture();
+    ShowCursor(TRUE);
+}
+
+/* ---------------------------------------------------------------- */
+/* Frame presentation                                              */
+/*                                                                 */
+/* The last rendered frame lives at file scope so WM_PAINT can   */
+/* redraw it (a window uncovered, a maximize, the modal drag     */
+/* loop) without the game loop running. Every blit derives its   */
+/* destination from the CURRENT client rect: the framebuffer is  */
+/* scaled to fit, aspect preserved, centered, and the rest of    */
+/* the client area is painted solid black first. The previous    */
+/* code blitted to a fixed 1280x800 rectangle and never painted  */
+/* anything else, so any window larger than that kept stale      */
+/* pixels and desktop remnants in the unpainted region.          */
+/* ---------------------------------------------------------------- */
+
+static unsigned long g_dib[VW * VH]; /* 32-bit DIB pixels */
+static BITMAPINFO g_bmi;
+static int g_have_frame = 0;
+
+static void blit_frame(HWND hwnd, HDC hdc)
+{
+    RECT rc;
+    int cw, ch, dw, dh, dx, dy;
+    double scale;
+    if (!g_have_frame) return;
+    GetClientRect(hwnd, &rc);
+    cw = rc.right - rc.left;
+    ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0) return;
+    FillRect(hdc, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    scale = (double)cw / VW;
+    if ((double)ch / VH < scale) scale = (double)ch / VH;
+    dw = (int)(VW * scale);
+    dh = (int)(VH * scale);
+    if (dw <= 0 || dh <= 0) return;
+    dx = (cw - dw) / 2;
+    dy = (ch - dh) / 2;
+    SetStretchBltMode(hdc, COLORONCOLOR);
+    StretchDIBits(hdc, dx, dy, dw, dh,
+                  0, 0, VW, VH, g_dib, &g_bmi,
+                  DIB_RGB_COLORS, SRCCOPY);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (hdc) {
+            blit_frame(hwnd, hdc);
+            EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+    case WM_SIZE:
+        /* The new client area is painted from the last frame,
+           letterboxed to fit, and a captured cursor is
+           re-confined to the new rect at once. This also runs
+           inside the modal size/move loop, while the game loop
+           is stalled, which is exactly when the clip used to
+           go stale. */
+        if (g_captured) mouse_clip(hwnd);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    case WM_MOVE:
+        if (g_captured) mouse_clip(hwnd);
+        return 0;
+    case WM_SETFOCUS:
+        if (g_captured) mouse_clip(hwnd);
+        return 0;
+    case WM_KILLFOCUS:
+        /* Focus is gone (alt-tab, another app): hand the mouse
+           back whole, clip and capture both. */
+        if (g_captured) mouse_release();
+        return 0;
+    case WM_ENTERSIZEMOVE:
+    case WM_EXITSIZEMOVE:
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
     case WM_INPUT: {
         BYTE buf[sizeof(RAWINPUT)];
         UINT size = sizeof(buf);
@@ -234,8 +328,6 @@ int main(int argc, char **argv)
     HWND hwnd;
     WNDCLASSA wc;
     RECT wr;
-    BITMAPINFO bmi;
-    static unsigned long dib[VW * VH]; /* 32-bit DIB pixels */
     int test_frames = 0;
     int frames_done = 0;
     int use_seed = 0;
@@ -250,19 +342,37 @@ int main(int argc, char **argv)
 
     auto_wad[0] = 0;
     if (argc < 3) {
-        /* Double-click mode: assets relative to the exe. */
+        /* Double-click mode: assets relative to the exe. A WAD
+           the player owns and drops next to the exe wins over
+           the bundled Freedoom: DOOM2.WAD first (the bundled
+           art mirrors the Doom II lump names, so an owned
+           Doom II WAD is the drop-in match), then a Doom 1
+           DOOM.WAD (a few Doom II lumps are missing there;
+           scene_build names what it cannot find and falls
+           back, it does not crash), then Freedoom itself. The
+           game only reads the file; nothing of it ships with
+           the game. */
+        static const char *names[] = {
+            "DOOM2.WAD", "doom2.wad", "DOOM.WAD", "doom.wad",
+            "freedoom2.wad", "assets\\freedoom2.wad", NULL
+        };
         char dir[MAX_PATH + 2];
+        int ni;
         exe_dir(dir, sizeof(dir));
-        snprintf(auto_wad, sizeof(auto_wad), "%sfreedoom2.wad", dir);
-        if (GetFileAttributesA(auto_wad) == INVALID_FILE_ATTRIBUTES) {
-            snprintf(auto_wad, sizeof(auto_wad),
-                     "%sassets\\freedoom2.wad", dir);
+        for (ni = 0; names[ni]; ni++) {
+            snprintf(auto_wad, sizeof(auto_wad), "%s%s", dir, names[ni]);
+            if (GetFileAttributesA(auto_wad) != INVALID_FILE_ATTRIBUTES)
+                break;
         }
+        if (!names[ni])
+            /* nothing found: keep the classic default path so
+               the load error below names the expected file */
+            snprintf(auto_wad, sizeof(auto_wad), "%sfreedoom2.wad", dir);
         wadpath = auto_wad;
         use_seed = 1;
         seed = 1337;
-        printf("doom_win: no arguments, playing %s at seed 1337\n",
-               wadpath);
+        printf("doom_win: no arguments, playing at seed 1337\n");
+        printf("doom_win: WAD: %s\n", wadpath);
     } else {
         wadpath = argv[1];
         if (strcmp(argv[2], "--seed") == 0) {
@@ -370,13 +480,13 @@ int main(int argc, char **argv)
     printf("doom_win: click the game window to capture the mouse;"
            " Esc quits\n");
 
-    memset(&bmi, 0, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = VW;
-    bmi.bmiHeader.biHeight = -VH; /* top-down, like the framebuffer */
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    memset(&g_bmi, 0, sizeof(g_bmi));
+    g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    g_bmi.bmiHeader.biWidth = VW;
+    g_bmi.bmiHeader.biHeight = -VH; /* top-down, like the framebuffer */
+    g_bmi.bmiHeader.biPlanes = 1;
+    g_bmi.bmiHeader.biBitCount = 32;
+    g_bmi.bmiHeader.biCompression = BI_RGB;
 
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&last);
@@ -463,19 +573,22 @@ int main(int argc, char **argv)
         scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
         scene_draw_weapon(&wad, &sc, fb, g.shot_flash > 0);
         hud_draw(fb, &g);
+        if (g_banner_frames > 0) {
+            hud_draw_banner(fb, g.level_no);
+            g_banner_frames--;
+        }
 
         /* framebuffer RGB into the DIB (32-bit, B,G,R,x bytes) */
         for (i = 0; i < VW * VH; i++) {
-            dib[i] = ((unsigned long)fb->rgb[3 * i] << 16) |
-                     ((unsigned long)fb->rgb[3 * i + 1] << 8) |
-                     (unsigned long)fb->rgb[3 * i + 2];
+            g_dib[i] = ((unsigned long)fb->rgb[3 * i] << 16) |
+                       ((unsigned long)fb->rgb[3 * i + 1] << 8) |
+                       (unsigned long)fb->rgb[3 * i + 2];
         }
+        g_have_frame = 1;
         {
             HDC hdc = GetDC(hwnd);
             if (hdc) {
-                StretchDIBits(hdc, 0, 0, VW * 2, VH * 2,
-                              0, 0, VW, VH, dib, &bmi,
-                              DIB_RGB_COLORS, SRCCOPY);
+                blit_frame(hwnd, hdc);
                 ReleaseDC(hwnd, hdc);
             }
         }

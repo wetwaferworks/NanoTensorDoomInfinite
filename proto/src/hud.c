@@ -1,6 +1,7 @@
 /* hud.c: see hud.h. Pure framebuffer drawing; no platform
    code, no dependencies beyond the image and game types. */
 #include <stdio.h>
+#include <string.h>
 #include "hud.h"
 
 static void fb_rect(image *fb, int x, int y, int w, int h,
@@ -37,10 +38,11 @@ static const glyph_t GLYPHS[] = {
 #define HUD_SCALE 2
 #define HUD_ADV (3 * HUD_SCALE + 2)
 
-static void fb_text(image *fb, int x, int y, const char *s,
-                    unsigned char r, unsigned char g, unsigned char b)
+static void fb_text_s(image *fb, int x, int y, const char *s, int scale,
+                      unsigned char r, unsigned char g, unsigned char b)
 {
     int cx = x;
+    int adv = 3 * scale + 2;
     for (; *s; s++) {
         const glyph_t *gl = NULL;
         size_t i;
@@ -51,10 +53,16 @@ static void fb_text(image *fb, int x, int y, const char *s,
         for (row = 0; row < 5; row++)
             for (col = 0; col < 3; col++)
                 if (gl->rows[row] & (4 >> col))
-                    fb_rect(fb, cx + col * HUD_SCALE, y + row * HUD_SCALE,
-                            HUD_SCALE, HUD_SCALE, r, g, b);
-        cx += HUD_ADV;
+                    fb_rect(fb, cx + col * scale, y + row * scale,
+                            scale, scale, r, g, b);
+        cx += adv;
     }
+}
+
+static void fb_text(image *fb, int x, int y, const char *s,
+                    unsigned char r, unsigned char g, unsigned char b)
+{
+    fb_text_s(fb, x, y, s, HUD_SCALE, r, g, b);
 }
 
 /* Two rows in a 26 px bar. Row 1: health bar and number, ammo,
@@ -95,4 +103,25 @@ void hud_draw(image *fb, const game_t *g)
     fb_text(fb, 8, H - 12, buf, 230, 230, 230);
     snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
     fb_text(fb, 120, H - 12, buf, 230, 230, 230);
+}
+
+/* "LEVEL N" across the upper view, on a dark plate. Drawn by
+   the interactive front ends for about two seconds whenever a
+   level starts, so a chained transition never arrives without
+   an announcement. Presentation only: the headless front ends
+   never call this, and nothing about it reaches the event
+   log. */
+void hud_draw_banner(image *fb, int level_no)
+{
+    char buf[32];
+    const int scale = 6;
+    int adv = 3 * scale + 4;
+    int tw, th = 5 * scale;
+    int x, y;
+    snprintf(buf, sizeof(buf), "LEVEL %d", level_no);
+    tw = adv * (int)strlen(buf) - 4;
+    x = (fb->w - tw) / 2;
+    y = fb->h / 5;
+    fb_rect(fb, x - 14, y - 10, tw + 28, th + 20, 10, 10, 14);
+    fb_text_s(fb, x, y, buf, scale, 240, 220, 120);
 }

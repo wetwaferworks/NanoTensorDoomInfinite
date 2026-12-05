@@ -52,12 +52,18 @@
 
 static game_t *g_game;
 
+/* Frames of "LEVEL N" banner still to show. Set by the event
+   callback on EV_LEVEL_START, counted down once per rendered
+   frame in the main loop. Presentation only. */
+static int g_banner_frames = 0;
+
 static void x11_log_event(void *ctx, int ev, int a, int b)
 {
     game_t *g = g_game;
     (void)ctx;
     switch (ev) {
     case EV_LEVEL_START:
+        g_banner_frames = 120; /* about two seconds at 60 fps */
         printf("event LEVEL_START level=%d gen=%d w=%d h=%d wall=%s door=%s enemy=%s\n",
                a, b, g->lv.w, g->lv.h, g->lv.wall_tex, g->lv.door_tex,
                g->lv.enemy_sprite);
@@ -335,6 +341,10 @@ int main(int argc, char **argv)
         scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
         scene_draw_weapon(&wad, &sc, fb, g.shot_flash > 0);
         hud_draw(fb, &g);
+        if (g_banner_frames > 0) {
+            hud_draw_banner(fb, g.level_no);
+            g_banner_frames--;
+        }
 
         /* framebuffer into the image buffer, nearest-neighbor
            2x, as 32-bit pixels (B,G,R,x byte order on the

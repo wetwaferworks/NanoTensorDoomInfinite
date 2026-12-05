@@ -12,4 +12,10 @@
 /* Draw the HUD as a bar across the bottom of fb. */
 void hud_draw(image *fb, const game_t *g);
 
+/* Draw the "LEVEL N" banner. Presentation only; the
+   interactive front ends show it briefly at each level
+   start. Never called by the headless front ends, so it
+   cannot reach the canonical event log. */
+void hud_draw_banner(image *fb, int level_no);
+
 #endif

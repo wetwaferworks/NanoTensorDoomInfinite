@@ -18,6 +18,10 @@
    Defaults when a line is absent: STARTAN3, BIGDOOR2, TROO.
    The grid itself is unchanged: # wall, . floor, S start, X exit,
    K key, D locked door, E enemy, H health, A ammo box, R armor.
+   The exit is NOT an entity: it stays a grid character (so enemy
+   indices in the event log never shift), and the parser records
+   its center in exitx/exity (has_exit) purely so the renderer
+   can mark it in the world.
    '*' is secret-nook floor (Phase D): plain passable floor with
    no entity and no special rendering; it only marks, in the
    text, that the cell belongs to a hidden bonus pocket.
@@ -47,6 +51,8 @@ typedef struct {
     int w, h;
     char *cells; /* w*h */
     double startx, starty;
+    double exitx, exity; /* center of the 'X' cell, when has_exit */
+    int has_exit;
     char wall_tex[9];
     char door_tex[9];
     char enemy_sprite[9]; /* 4 letter prefix, e.g. "TROO" */

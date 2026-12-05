@@ -1019,6 +1019,110 @@ grid character. Direction: JD. Implementation: Elfie.
   and determinism runs above were executed after these
   fixes, on the final code.
 
+## Playtest fix round (Dec 4, 2026, night)
+
+JD's first hands-on session with the Phase D build (a
+50-second screen recording) surfaced three issues. All three
+were diagnosed to the line of code before anything was
+changed, and all three fixes are presentation or front-end
+work: the headless battery (solve chains on seeds 1337 and
+424242, looptest, combattest) is byte-identical to the
+Phase D build, event for event. The scripted fixture frames
+are byte-identical too (hashes in the frame inventory
+above): no fixture viewpoint has an exit in frame, so the
+new marker changes none of them.
+
+1. **Resize and maximize glitch (Win32).** Root cause:
+   `win32_main.c` blitted the framebuffer with
+   `StretchDIBits` to a hardcoded 1280x800 destination, and
+   the window procedure had no WM_PAINT and no WM_SIZE
+   handling at all, so any client area outside that fixed
+   rectangle was painted by no one and kept stale pixels and
+   desktop remnants (the dark strip along the right edge in
+   the recording). Fix: the last frame now lives at file
+   scope and every blit, from the main loop or from WM_PAINT,
+   derives its destination from the current client rect: the
+   framebuffer is scaled to fit with its aspect preserved,
+   centered, and the rest of the client area is filled solid
+   black first. WM_SIZE, WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE
+   invalidate the whole window, so a maximize or a drag
+   repaint cleanly even while the game loop is stalled in
+   the modal size/move loop.
+
+2. **The mouse escaped the window (Win32).** Root cause:
+   confinement was a per-frame afterthought. `mouse_capture`
+   did `SetCapture` and hid the cursor but never called
+   `ClipCursor` itself; the clip landed a frame later from
+   the game loop, and the window procedure had no
+   WM_SETFOCUS, WM_KILLFOCUS, WM_MOVE or WM_SIZE handling,
+   so focus changes never re-applied or released it, and
+   during a drag-resize the clip rect went stale exactly
+   while the user was dragging. The game believed the mouse
+   was captured while the cursor was free on the desktop;
+   JD's clicks activated desktop icons and other apps. Fix:
+   `mouse_capture` clips to the client rect (via
+   `ClientToScreen`) immediately on engagement; the clip is
+   re-applied on WM_SIZE, WM_MOVE and WM_SETFOCUS; clip and
+   capture are both released on WM_KILLFOCUS and on window
+   close, as they already were on Esc. Keyboard-only play is
+   untouched.
+
+3. **The "random teleport".** Root cause: legibility, not
+   the trigger. The exit check in `game.c` was and is
+   strictly on-cell (stepping onto the `X` cell), never a
+   radius, so no gameplay change was needed or made. But
+   `level.c` never turned `X` into an entity, so nothing in
+   the renderer ever drew the exit: it read as plain floor,
+   and `complete_level` swapped the level instantly, so a
+   legitimate exit felt like a teleport to a new level. Fix:
+   the parser now records the exit cell's center on the
+   level (`exitx`, `exity`, `has_exit`; deliberately not an
+   entity, so enemy indices in the event log can never
+   shift), and the renderer draws a marker there: a green
+   sign on a post with a white downward arrow, over a bright
+   floor pad, in fixed RGB with the sprites' per-column
+   depth test, readable at distance under any WAD palette.
+   Both interactive front ends also show a "LEVEL N" banner
+   (hud.c, `hud_draw_banner`) for about two seconds whenever
+   a level starts, set from the EV_LEVEL_START callback and
+   counted down per rendered frame: presentation only, and
+   the headless front ends never draw it, so it cannot reach
+   the event log.
+
+4. **Bring your own WAD.** In double-click mode the loader
+   now prefers a WAD the player owns and drops next to the
+   exe, in this order: DOOM2.WAD, doom2.wad, DOOM.WAD,
+   doom.wad, then the bundled freedoom2.wad, then
+   assets/freedoom2.wad. A startup line names the WAD that
+   was loaded. The bundled art mirrors the Doom II lump
+   names, so an owned Doom II WAD is the drop-in match; a
+   Doom 1 WAD is missing a few Doom II lumps, and
+   `scene_build` names what it cannot find on stderr and
+   falls back (wad.c already returns -1 rather than crashing
+   on a missing lump; PLAYPAL and COLORMAP were already
+   optional). Nothing copyrighted ships with the game: the
+   loader only reads a file the player places there. Bench
+   evidence: the headless solve of seed 1337 against the
+   Freedoom file renamed to DOOM2.WAD is byte-identical to
+   the bundled-WAD baseline (identical bytes, identical
+   behavior), and the exe imports only KERNEL32, USER32,
+   GDI32 and msvcrt. The in-exe preference run itself could
+   not be executed on this bench: both Wine installs are
+   broken at startup tonight (wineboot and the exe loader
+   abort in Wine's own runtime init, before any project
+   code), the same wall the Phase D round recorded. The
+   preference chain is a first-existing-file scan in one
+   small block of `win32_main.c`, verified by inspection;
+   Sunday's workstation session runs the exe natively.
+
+Review notes: the review pass also initialized
+`entity.hit_flash` in the level parser (the game layer
+zeroed it at install, but the scripted-frame path reads
+levels without the game layer, so fixture renders could
+read it uninitialized; presentation only, no log impact),
+and hardened `mouse_clip` against an empty client rect
+(a minimized window has no area to confine to).
+
 ## Layout
 
 ```
