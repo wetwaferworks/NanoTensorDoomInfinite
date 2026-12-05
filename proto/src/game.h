@@ -54,6 +54,7 @@
 #include <stdint.h>
 #include "level.h"
 #include "engine.h" /* player_t */
+#include "difficulty.h"
 
 enum {
     EV_LEVEL_START = 1, /* a: level number, b: generator index or -1 */
@@ -135,6 +136,12 @@ typedef struct {
     level next_lv;  /* the pre-generated next level */
     int next_gen;   /* generator index that produced next_lv */
     int has_next;   /* next_lv holds a verified level */
+    /* Difficulty (the menu round): the four continuous
+       parameters of difficulty.h, latched at init before the
+       first level is produced. The defaults are STANDARD:
+       the shipped game. Contact damage scales per level
+       (with the ramp), generation scales per produced level. */
+    difficulty_t diff;
     game_event_fn cb;
     void *cb_ctx;
 } game_t;
@@ -146,6 +153,15 @@ int game_init_fixed(game_t *g, const level *src,
 /* Chain mode: endless generated levels from (seed, index 0). */
 int game_init_chain(game_t *g, uint64_t seed,
                     game_event_fn cb, void *ctx);
+/* The same two inits with an explicit difficulty latched
+   before the first level is produced or played. A NULL
+   difficulty means the STANDARD defaults. */
+int game_init_fixed_d(game_t *g, const level *src,
+                      const difficulty_t *diff,
+                      game_event_fn cb, void *ctx);
+int game_init_chain_d(game_t *g, uint64_t seed,
+                      const difficulty_t *diff,
+                      game_event_fn cb, void *ctx);
 void game_free(game_t *g);
 
 /* Advance one fixed step. vx, vy are world-space velocity in

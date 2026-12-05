@@ -2003,6 +2003,162 @@ immunity proof, re-run with the generation in place).
   within JD's order (the strip keeps its 26 px height, so
   the weapon's rest height is unchanged).
 
+## Menu and Difficulty (Dec 4, 2026, late night)
+
+The game now opens on a launch menu in Doom's own manner,
+built from the loaded WAD's assets, and difficulty is a set
+of continuous parameters with presets, sliders, and a
+per-level ramp, not just labels.
+
+### The menu
+
+Win32 interactive launches (double-click, or no headless
+mode) start window, framebuffer, and audio first, then run
+the menu phase before any level exists. Screens: MAIN (NEW
+GAME, OPTIONS, DIFFICULTY, QUIT), a difficulty select
+(GENTLE, STANDARD, RELENTLESS, CUSTOM, reached from NEW
+GAME, which starts the run on selection, or from the main
+menu's DIFFICULTY entry, which sets and returns), and
+OPTIONS (the four difficulty sliders plus a SOUND on/off
+toggle mirroring the mute key). Keys: Up/Down move, Left/
+Right adjust a slider, Enter selects, Esc backs out (and
+quits from the top level). Mouse menu navigation is not
+implemented; the keyboard is the Doom way and is what the
+menu documents.
+
+Art comes from the loaded WAD: TITLEPIC as the background,
+dimmed to 55 percent as Doom dims it, the M_DOOM banner,
+the M_NGAME, M_OPTION, and M_QUITG entry patches, and the
+animated M_SKULL1/M_SKULL2 cursor (the pair alternates
+every 16 menu frames). There is no M_DIFF lump in Doom, so
+the DIFFICULTY entry and all screen text fall back to the
+WAD's STCFN font, and if a WAD lacks even that, to the
+built-in 3x5 glyph font the HUD already carries. Freedoom
+0.13 ships every lump used here (menutest inventory:
+titlepic, m_doom, m_ngame, m_option, m_quitg present,
+both skull frames, 68 STCFN glyphs). A WAD with none of
+them still gets a working text menu; nothing in the menu
+path can crash on a missing lump. The menu is drawn into
+the shared 320x200 framebuffer and presented through the
+same back buffer as the game, so it does not depend on
+the 3D/raycast selection, which takes effect when the run
+starts. The X11 front end does not run the menu; it starts
+the run directly, as before.
+
+Menu music: opening the menu requests the WAD's title
+track through the same track machinery the levels use
+(audio_request_title): the candidates are D_DM2TTL (Doom
+II) then D_INTRO (Doom 1), first lump found wins, played
+looping. Starting the run hands track selection back to
+the level rotation. A WAD with no title lump leaves the
+menu silent. M toggles mute in the menu, and the OPTIONS
+sound toggle is the same flag.
+
+Headless proof: `--menutest <wad> <outdir>` drives the
+menu with scripted keys and captures PNG frames of the
+main, difficulty, and options screens; it also prints the
+art inventory above and confirms a slider move lands on
+CUSTOM and marks the settings dirty.
+
+### The difficulty model
+
+difficulty_t (src/difficulty.h) carries four continuous
+parameters, latched once at run start and printed in the
+run's log header by every front end:
+
+- enemy_damage_scale (default 1.0): contact damage is
+  round(10 x effective scale), minimum 1, so STANDARD is
+  exactly the 10 the game has always dealt.
+- enemy_density_scale (default 1.0): scales the counts
+  the generator's dressing scatter places for enemies.
+- pickup_scale (default 1.0): scales medikit, ammo, and
+  armor counts the same way, so combat feasibility tracks
+  density.
+- ramp_per_level (default 0.0): when nonzero, the damage
+  and density scales grow per level. The effective scale
+  on level N is base x (1 + ramp)^(N-1), computed by
+  repeated multiplication from the level number alone
+  (never accumulated across a session), so records and
+  replays reproduce it exactly. Pickups do not ramp.
+
+Generation scaling lives in genlib (gen_set_scales):
+counts are drawn from the seeded stream exactly as
+always, then scaled with round-half-up (scale_count). At
+scale 1.0 the count passes through untouched and the
+stream position is unchanged, which is why STANDARD
+generation is byte-identical to the pre-round game.
+Every generated level still passes the generator's own
+verification and the game's strict re-verification on
+install, at any scale.
+
+Slider ranges: damage 0.1 to 3.0, density 0.1 to 2.0,
+pickups 0.5 to 2.0, ramp 0 to 0.10. Presets set the
+sliders: GENTLE (0.5, 0.7, 1.3, 0), STANDARD (1.0, 1.0,
+1.0, 0), RELENTLESS (1.5, 1.3, 1.0, 0.02). Moving any
+slider off a preset's values makes the state CUSTOM.
+
+Three ways in, one latch: menu presets, menu sliders,
+and INI keys (difficulty = gentle|standard|relentless|
+custom, plus enemy_damage_scale, enemy_density_scale,
+pickup_scale, ramp_per_level). Command line still wins
+where it speaks. When the menu changes difficulty or the
+sound toggle, the Win32 front end writes the difficulty
+keys back into DoomInfinite.ini on run start or quit,
+preserving every other line of the file verbatim; if no
+INI exists, the first-run default file is created first
+and then updated. The simulation never reads settings;
+values latch before the first tick, so determinism is
+untouched.
+
+Records carry the run's difficulty: the record header
+gains a `# difficulty dmg=... den=... pick=... ramp=...`
+comment line only when the difficulty is not STANDARD
+(so standard records are byte-identical to before, and
+old readers skip the comment harmlessly). Replay reads
+it back, restores the parameters, and prints an
+`input difficulty ...` line. Proof: a real gate record
+with the RELENTLESS header inserted replays to a log
+that differs from the same record without the header,
+and two such replays are byte-identical.
+
+### Gates
+
+The headless battery (solve 1337 x5, solve 424242 x10,
+looptest, combattest, inputtest on both seeds, audiotest
+with the audiotest == solve identity, and both record
+logs) ran twice after this round: every output
+byte-identical to the pre-round baselines in both runs.
+Headless modes run at STANDARD by definition.
+
+Non-default stress: `--diffstress <wad> <seed> <n>`
+plays a chain at RELENTLESS with the ramp. Seed 1337,
+200 levels, exit 0. The play phase (the standard solver,
+which never shoots) genuinely completed 8 levels before
+the ramp outscaled it on level 9, where effective contact
+damage is 18 per hit and every retry dies at the same
+step, deterministically. The completion phase then
+proved the generation contract on a fresh chain: all 200
+levels generated at their per-level RELENTLESS scales,
+installed with zero skips (every level passed the game's
+strict re-verification), and completed through the real
+engine, lookahead included.
+
+### Honest limits
+
+Native menu and menu-music confirmation rides the same
+Sunday workstation audio session as the rest of the
+audio path; the bench cannot run the Win32 front end
+(Wine is broken here), so the menu is verified by the
+headless menutest captures and by construction. The
+title-track request uses the level track machinery, so
+it inherits that path's open questions until Sunday. X11
+has no menu (above). The difficulty select's CUSTOM row
+shows the live slider values; the summary under the list
+shows the highlighted preset's numbers, or the live
+values when CUSTOM is highlighted.
+
+Crew thanks recorded: JD thanks every crew that worked the night of Dec 4, 2026, for their efforts and their work.
+
 ## Layout
 
 ```

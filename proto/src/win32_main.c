@@ -94,6 +94,7 @@
 #include "input.h"
 #include "audio.h"
 #include "settings.h"
+#include "menu.h"
 #include "build_stamp.h"
 
 #ifndef M_PI
@@ -183,6 +184,11 @@ static void win_log_event(void *ctx, int ev, int a, int b)
 /* ---------------------------------------------------------------- */
 
 static int g_running = 1;
+
+/* 1 once a run has started (the launch menu is up before
+   that): the mouse capture in the window procedure engages
+   only in the game, never over the menu. */
+static int g_in_game = 0;
 
 /* ---------------------------------------------------------------- */
 /* Mouse look (raw input)                                          */
@@ -413,6 +419,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_LBUTTONDOWN:
+        if (!g_in_game) return 0; /* the menu is keyboard-only */
         if (!g_captured)
             mouse_capture(hwnd); /* the capturing click does not fire */
         else
@@ -621,6 +628,119 @@ static void audio_out_stop(void)
 }
 
 /* ---------------------------------------------------------------- */
+/* The launch menu phase (the menu round): before any run,   */
+/* the window shows menu.c's menu over the loaded WAD's own  */
+/* art, with the WAD's title music playing through the same  */
+/* audio path the levels use. No tick runs here; the sim     */
+/* does not exist yet. Keys are polled with edge detection   */
+/* and fed to the menu as discrete events. A configuration   */
+/* change writes the difficulty back into DoomInfinite.ini   */
+/* at once (settings_save_difficulty) and applies the mute;  */
+/* START hands the edited difficulty to main, QUIT leaves.   */
+/* Returns 1 when the player quit from the menu.             */
+/* ---------------------------------------------------------------- */
+
+static int menu_phase(HWND hwnd, image *fb, const wadfile *wad,
+                      menu_t *menu, settings_t *settings,
+                      const char *dir)
+{
+    static const int vks[7] = {
+        VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, 'M'
+    };
+    static const int mkeys[7] = {
+        MENU_KEY_UP, MENU_KEY_DOWN, MENU_KEY_LEFT, MENU_KEY_RIGHT,
+        MENU_KEY_ENTER, MENU_KEY_ESC, -1 /* M is handled here */
+    };
+    LARGE_INTEGER freq, last, now;
+    double render_acc = 0.0;
+    int prev[7];
+    int i;
+    memset(prev, 0, sizeof(prev));
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    while (g_running) {
+        MSG msg;
+        double dt;
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) g_running = 0;
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        if (!g_running) return 1;
+        QueryPerformanceCounter(&now);
+        dt = (double)(now.QuadPart - last.QuadPart) /
+             (double)freq.QuadPart;
+        last = now;
+        if (dt > 0.25) dt = 0.25;
+        if (dt < 0) dt = 0;
+        for (i = 0; i < 7; i++) {
+            int down = key_down(vks[i]);
+            if (down && !prev[i]) {
+                if (mkeys[i] < 0) {
+                    /* M: the standing mute key; mirror it into
+                       the menu's sound toggle */
+                    if (g_audio) {
+                        audio_set_muted(g_audio,
+                                        !audio_muted(g_audio));
+                        menu->mute = audio_muted(g_audio);
+                        printf("doom_win: sound %s\n",
+                               menu->mute ? "muted" : "on");
+                    }
+                } else {
+                    int act = menu_key(menu, mkeys[i]);
+                    if (act == MENU_ACT_QUIT) return 1;
+                    if (act == MENU_ACT_CHANGED ||
+                        act == MENU_ACT_START) {
+                        if (menu->dirty) {
+                            char path[SETTINGS_PATH_MAX + 32];
+                            if (settings->source[0])
+                                snprintf(path, sizeof(path), "%s",
+                                         settings->source);
+                            else
+                                snprintf(path, sizeof(path),
+                                         "%sDoomInfinite.ini", dir);
+                            if (settings_save_difficulty(
+                                    path, &menu->diff, menu->preset)) {
+                                printf("doom_win: difficulty"
+                                       " written to %s\n", path);
+                                strncpy(settings->source, path,
+                                        SETTINGS_PATH_MAX - 1);
+                                settings->source[SETTINGS_PATH_MAX - 1] = 0;
+                            }
+                            menu->dirty = 0;
+                        }
+                        if (g_audio)
+                            audio_set_muted(g_audio, menu->mute);
+                        if (act == MENU_ACT_START) return 0;
+                    }
+                }
+            }
+            prev[i] = down;
+        }
+        audio_out_pump();
+        render_acc += dt;
+        if (render_acc >= 1.0 / 30.0) {
+            HDC hdc;
+            render_acc = 0.0;
+            menu_draw(menu, fb, wad);
+            for (i = 0; i < VW * VH; i++) {
+                g_dib[i] = ((unsigned long)fb->rgb[3 * i] << 16) |
+                           ((unsigned long)fb->rgb[3 * i + 1] << 8) |
+                           (unsigned long)fb->rgb[3 * i + 2];
+            }
+            g_have_frame = 1;
+            hdc = GetDC(hwnd);
+            if (hdc) {
+                blit_frame(hwnd, hdc);
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        Sleep(1);
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- */
 /* Rendering: one frame from the latest committed sim state.     */
 /* The renderer choice is per level: the 3D scene for the      */
 /* level is rebuilt alongside the raycaster scene, and the     */
@@ -824,29 +944,140 @@ int main(int argc, char **argv)
         printf("doom_win: no ST* status bar art in this WAD;"
                " drawn HUD instead\n");
     g_game = &g;
+
+    /* The framebuffer and the window come first now: the
+       launch menu lives in them before any run exists. */
+    fb = img_new(VW, VH);
+    if (!fb) {
+        hud_art_free(&g_hudart);
+        wad_free(&wad);
+        return 1;
+    }
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "NanoTensorDoomInfinite";
+    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    if (!RegisterClassA(&wc)) {
+        fprintf(stderr, "doom_win: RegisterClass failed\n");
+        img_free(fb);
+        hud_art_free(&g_hudart);
+        wad_free(&wad);
+        return 1;
+    }
+    wr.left = 0;
+    wr.top = 0;
+    wr.right = VW * 2;
+    wr.bottom = VH * 2;
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
+    hwnd = CreateWindowExA(0, wc.lpszClassName,
+                           "NanoTensor Doom: Infinite",
+                           WS_OVERLAPPEDWINDOW,
+                           CW_USEDEFAULT, CW_USEDEFAULT,
+                           wr.right - wr.left, wr.bottom - wr.top,
+                           NULL, NULL, wc.hInstance, NULL);
+    if (!hwnd) {
+        fprintf(stderr, "doom_win: CreateWindow failed\n");
+        img_free(fb);
+        hud_art_free(&g_hudart);
+        wad_free(&wad);
+        return 1;
+    }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    /* Raw mouse input, delivered to this window even while it
+       holds the capture (see the mouse look notes above). */
+    {
+        RAWINPUTDEVICE rid;
+        rid.usUsagePage = 0x01; /* generic desktop controls */
+        rid.usUsage = 0x02;     /* mouse */
+        rid.dwFlags = RIDEV_INPUTSINK;
+        rid.hwndTarget = hwnd;
+        if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
+            fprintf(stderr, "doom_win: raw mouse input unavailable\n");
+    }
+
+    memset(&g_bmi, 0, sizeof(g_bmi));
+    g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    g_bmi.bmiHeader.biWidth = VW;
+    g_bmi.bmiHeader.biHeight = -VH; /* top-down, like the framebuffer */
+    g_bmi.bmiHeader.biPlanes = 1;
+    g_bmi.bmiHeader.biBitCount = 32;
+    g_bmi.bmiHeader.biCompression = BI_RGB;
+
+    /* The audio output starts before the menu does: the menu
+       has music, the WAD's title track, requested below and
+       played through the same ring the levels use. */
+    if (g_audio) audio_out_start();
+
+    /* THE LAUNCH MENU (the menu round): interactive launches
+       open on it; the --test smoke path starts its run
+       directly, as it always has. Quitting from the menu
+       starts nothing. */
+    if (test_frames == 0) {
+        menu_t menu;
+        menu_init(&menu, &wad, &settings.diff,
+                  settings.diff_preset, settings.mute);
+        if (g_audio) audio_request_title(g_audio);
+        printf("doom_win: launch menu: Up/Down choose, Enter"
+               " select, Esc backs out\n");
+        if (menu_phase(hwnd, fb, &wad, &menu, &settings, dir)) {
+            menu_free(&menu);
+            audio_out_stop();
+            DestroyWindow(hwnd);
+            img_free(fb);
+            audio_shutdown(g_audio);
+            g_audio = NULL;
+            hud_art_free(&g_hudart);
+            wad_free(&wad);
+            return 0;
+        }
+        settings.diff = menu.diff;
+        settings.diff_preset = menu.preset;
+        menu_free(&menu);
+    }
+    g_in_game = 1;
+
     if (use_seed) {
-        if (game_init_chain(&g, seed, win_log_event, NULL) != 0) {
+        if (game_init_chain_d(&g, seed, &settings.diff,
+                              win_log_event, NULL) != 0) {
             fprintf(stderr, "doom_win: could not generate level 1\n");
+            img_free(fb);
             hud_art_free(&g_hudart);
             wad_free(&wad);
             return 1;
         }
     } else {
         if (level_load(levelpath, &lv) != 0) {
+            img_free(fb);
             hud_art_free(&g_hudart);
             wad_free(&wad);
             return 1;
         }
-        if (game_init_fixed(&g, &lv, win_log_event, NULL) != 0) {
+        if (game_init_fixed_d(&g, &lv, &settings.diff,
+                              win_log_event, NULL) != 0) {
             level_free(&lv);
+            img_free(fb);
             hud_art_free(&g_hudart);
             wad_free(&wad);
             return 1;
         }
         level_free(&lv);
     }
+    /* The run's log header names its difficulty: the four
+       parameters the run is generated and played under (the
+       ramp applies per level, computed from these). */
+    printf("doom_win: difficulty %s dmg=%.10g den=%.10g"
+           " pick=%.10g ramp=%.10g\n",
+           difficulty_preset_name(settings.diff_preset),
+           g.diff.enemy_damage_scale,
+           g.diff.enemy_density_scale,
+           g.diff.pickup_scale, g.diff.ramp_per_level);
     if (scene_build(&wad, &g.lv, &sc) != 0) {
         game_free(&g);
+        img_free(fb);
         hud_art_free(&g_hudart);
         wad_free(&wad);
         return 1;
@@ -870,8 +1101,9 @@ int main(int argc, char **argv)
         if (!g_record_fp) {
             fprintf(stderr, "doom_win: cannot open record file %s\n",
                     recordpath);
-        } else if (input_record_header(g_record_fp, use_seed, seed,
-                                        levelpath) != 0) {
+        } else if (input_record_header_d(g_record_fp, use_seed,
+                                         seed, levelpath,
+                                         &g.diff) != 0) {
             fprintf(stderr, "doom_win: cannot write record header\n");
             fclose(g_record_fp);
             g_record_fp = NULL;
@@ -879,84 +1111,13 @@ int main(int argc, char **argv)
             printf("doom_win: recording input to %s\n", recordpath);
         }
     }
-
-    fb = img_new(VW, VH);
-    if (!fb) {
-        scene3d_free(g_sc3);
-        scene_free(&sc);
-        game_free(&g);
-        hud_art_free(&g_hudart);
-        wad_free(&wad);
-        return 1;
-    }
-
-    memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = wnd_proc;
-    wc.hInstance = GetModuleHandleA(NULL);
-    wc.lpszClassName = "NanoTensorDoomInfinite";
-    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-    if (!RegisterClassA(&wc)) {
-        fprintf(stderr, "doom_win: RegisterClass failed\n");
-        img_free(fb);
-        scene3d_free(g_sc3);
-        scene_free(&sc);
-        game_free(&g);
-        hud_art_free(&g_hudart);
-        wad_free(&wad);
-        return 1;
-    }
-    wr.left = 0;
-    wr.top = 0;
-    wr.right = VW * 2;
-    wr.bottom = VH * 2;
-    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
-    hwnd = CreateWindowExA(0, wc.lpszClassName,
-                           "NanoTensor Doom: Infinite",
-                           WS_OVERLAPPEDWINDOW,
-                           CW_USEDEFAULT, CW_USEDEFAULT,
-                           wr.right - wr.left, wr.bottom - wr.top,
-                           NULL, NULL, wc.hInstance, NULL);
-    if (!hwnd) {
-        fprintf(stderr, "doom_win: CreateWindow failed\n");
-        img_free(fb);
-        scene3d_free(g_sc3);
-        scene_free(&sc);
-        game_free(&g);
-        hud_art_free(&g_hudart);
-        wad_free(&wad);
-        return 1;
-    }
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-
-    /* Raw mouse input, delivered to this window even while it
-       holds the capture (see the mouse look notes above). */
-    {
-        RAWINPUTDEVICE rid;
-        rid.usUsagePage = 0x01; /* generic desktop controls */
-        rid.usUsage = 0x02;     /* mouse */
-        rid.dwFlags = RIDEV_INPUTSINK;
-        rid.hwndTarget = hwnd;
-        if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-            fprintf(stderr, "doom_win: raw mouse input unavailable\n");
-    }
     printf("doom_win: click the game window to capture the mouse;"
            " Esc quits\n");
-    if (g_audio) {
-        audio_out_start();
+    if (g_audio)
         printf("doom_win: sound %s (M %s); music and effects"
                " come from the loaded WAD\n",
                audio_muted(g_audio) ? "muted" : "on",
                audio_muted(g_audio) ? "unmutes" : "mutes");
-    }
-
-    memset(&g_bmi, 0, sizeof(g_bmi));
-    g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    g_bmi.bmiHeader.biWidth = VW;
-    g_bmi.bmiHeader.biHeight = -VH; /* top-down, like the framebuffer */
-    g_bmi.bmiHeader.biPlanes = 1;
-    g_bmi.bmiHeader.biBitCount = 32;
-    g_bmi.bmiHeader.biCompression = BI_RGB;
 
     input_latch_reset(&g_latch);
     QueryPerformanceFrequency(&freq);

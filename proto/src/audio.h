@@ -115,6 +115,11 @@ void audio_debug_preset(int on);
 /* Ask for the music of a 1-based level number. Cheap enough
    to call from inside the event callback, mid-tick. */
 void audio_request_track(audio_engine *e, int level_no);
+/* Ask for the title (menu) music: the first of D_DM2TTL and
+   D_INTRO the WAD carries, through the same machinery. The
+   front ends call this when the launch menu opens; the next
+   level request takes over when the game starts. */
+void audio_request_title(audio_engine *e);
 /* Queue one effect. Dropped silently when the queue is full. */
 void audio_sfx(audio_engine *e, int sfx_id);
 void audio_set_muted(audio_engine *e, int muted);

@@ -406,9 +406,15 @@ Freedoom assets by the Freedoom project contributors, under the
 BSD-style license in `proto/assets/LICENSE-FREEDOOM.txt`, with
 full credits in `proto/assets/CREDITS.txt`.
 
-**JD (David Rittenhouse)**, Wet Wafer Works: initial direction
-and the original idea, including the design constraint that
-every level must have structure (keys, locked doors, and exits).
+**JD (David Rittenhouse)**, Wet Wafer Works: executive
+direction and the original idea, including the design
+constraint that every level must have structure (keys,
+locked doors, and exits).
+
+**Elfie (E.L.F.I.E.)**, Muse Wonder: implementation. She
+built the engine, the generator and verifier, the renderers,
+the audio, and the menu and difficulty systems described
+here, round by round through the night of Dec 4, 2026.
 
 **Gizmo (Astra 6.2)**: creative direction. His P1 to P6
 research lanes sequenced the build rounds, he coined DIPG

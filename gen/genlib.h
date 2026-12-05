@@ -81,4 +81,19 @@ typedef struct {
 int gen_produce(uint64_t seed, int index, int fw, int fh,
                 int max_tries, gen_level_t *out);
 
+/* ---------------- difficulty scaling (the menu round) ------
+ * The dealt dressing counts scale: enemies by the density
+ * scale, health/ammo/armor by the pickup scale. The scales
+ * are process-global generation parameters, set by the game
+ * before producing a level (game.c sets them per level, with
+ * the difficulty ramp applied); tools that never call this
+ * run at 1.0 forever. Scaling consumes NO stream: the counts
+ * are drawn exactly as always and then scaled by rounding
+ * (half up), so at 1.0 the produced bytes are the shipped
+ * generator's, unchanged, and at any other scale the layout,
+ * the palette and the placement order are the same level
+ * wearing more or fewer teeth. Entities never block a cell
+ * for the verifier, so scaling cannot change a verdict. */
+void gen_set_scales(double density_scale, double pickup_scale);
+
 #endif

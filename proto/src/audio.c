@@ -201,6 +201,16 @@ void audio_request_track(audio_engine *e, int level_no)
     atomic_fetch_add_explicit(&e->track_seq, 1, memory_order_release);
 }
 
+void audio_request_title(audio_engine *e)
+{
+    if (!e) return;
+    /* level 0 is the title request: track_apply resolves it
+       against the title candidates, not the rotation */
+    atomic_store_explicit(&e->track_level, 0,
+                          memory_order_relaxed);
+    atomic_fetch_add_explicit(&e->track_seq, 1, memory_order_release);
+}
+
 void audio_sfx(audio_engine *e, int sfx_id)
 {
     int tail, head;
@@ -240,70 +250,88 @@ int audio_volume(const audio_engine *e)
 /* Audio thread                                                     */
 /* ---------------------------------------------------------------- */
 
+/* Try one named lump as the current track. Returns 1 when a
+   stream is open on it. Audio thread only. */
+static int track_try(audio_engine *e, const char *name)
+{
+    int idx = wad_find(e->wad, name);
+    int sz = 0;
+    const unsigned char *d;
+    char err[128];
+    song s;
+    if (idx < 0) {
+        ADBG("audio:   %s: not in WAD\n", name);
+        return 0;
+    }
+    d = wad_lump(e->wad, idx, &sz);
+    if (!d || sz < 4) {
+        ADBG("audio:   %s: lump unreadable (%d bytes)\n", name, sz);
+        return 0;
+    }
+    if (memcmp(d, "MUS\x1a", 4) == 0) {
+        if (mus_load(d, sz, &s, err, (int)sizeof err) != 0) {
+            ADBG("audio:   %s: %d bytes, MUS parse failed: %s\n",
+                 name, sz, err);
+            return 0;
+        }
+    } else if (memcmp(d, "MThd", 4) == 0) {
+        if (midi_load(d, sz, &s, err, (int)sizeof err) != 0) {
+            ADBG("audio:   %s: %d bytes, MIDI parse failed: %s\n",
+                 name, sz, err);
+            return 0;
+        }
+    } else {
+        ADBG("audio:   %s: %d bytes, unknown magic %02x %02x %02x %02x\n",
+             name, sz, d[0], d[1], d[2], d[3]);
+        return 0;
+    }
+    e->cur_song = s;
+    e->have_song = 1;
+    e->stream = opl_stream_open(&e->cur_song, &e->bank, AUDIO_SR);
+    if (!e->stream) {
+        ADBG("audio:   %s: parsed (%d events) but the stream"
+             " would not open\n", name, s.nev);
+        song_free(&e->cur_song); e->have_song = 0;
+        return 0;
+    }
+    strncpy(e->cur_track, name, sizeof(e->cur_track) - 1);
+    e->cur_track[sizeof(e->cur_track) - 1] = 0;
+    e->dbg_frames = 0;
+    e->dbg_peak = 0;
+    e->dbg_reported = 0;
+    ADBG("audio:   %s: %d bytes, parsed %d events, stream open,"
+         " %ld frames (%.1f s)\n",
+         name, sz, s.nev, opl_stream_total(e->stream),
+         (double)opl_stream_total(e->stream) / (double)AUDIO_SR);
+    return 1;
+}
+
+/* The title (menu) music candidates, in order. */
+static const char *const TITLE_TRACKS[2] = { "D_DM2TTL", "D_INTRO" };
+
 /* Resolve and open the track for a level. Audio thread only:
-   the parsing cost lands here, never on the sim. */
+   the parsing cost lands here, never on the sim. Level 0 is
+   the title request (the launch menu): the first title
+   candidate the WAD carries, or silence. */
 static void track_apply(audio_engine *e, int level_no)
 {
     int start, k;
     if (e->stream) { opl_stream_close(e->stream); e->stream = NULL; }
     if (e->have_song) { song_free(&e->cur_song); e->have_song = 0; }
     e->cur_track[0] = 0;
-    if (level_no < 1) level_no = 1;
+    if (level_no <= 0) {
+        ADBG("audio: track request: title (menu) music\n");
+        for (k = 0; k < 2; k++)
+            if (track_try(e, TITLE_TRACKS[k])) return;
+        ADBG("audio: track request: title: no title lump in the"
+             " WAD; the menu is silent\n");
+        return;
+    }
     start = (level_no - 1) % 32;
     ADBG("audio: track request: level %d, rotation starts at %s\n",
          level_no, TRACKS[start]);
-    for (k = 0; k < 32; k++) {
-        const char *name = TRACKS[(start + k) % 32];
-        int idx = wad_find(e->wad, name);
-        int sz = 0;
-        const unsigned char *d;
-        char err[128];
-        song s;
-        if (idx < 0) {
-            ADBG("audio:   %s: not in WAD\n", name);
-            continue;
-        }
-        d = wad_lump(e->wad, idx, &sz);
-        if (!d || sz < 4) {
-            ADBG("audio:   %s: lump unreadable (%d bytes)\n", name, sz);
-            continue;
-        }
-        if (memcmp(d, "MUS\x1a", 4) == 0) {
-            if (mus_load(d, sz, &s, err, (int)sizeof err) != 0) {
-                ADBG("audio:   %s: %d bytes, MUS parse failed: %s\n",
-                     name, sz, err);
-                continue;
-            }
-        } else if (memcmp(d, "MThd", 4) == 0) {
-            if (midi_load(d, sz, &s, err, (int)sizeof err) != 0) {
-                ADBG("audio:   %s: %d bytes, MIDI parse failed: %s\n",
-                     name, sz, err);
-                continue;
-            }
-        } else {
-            ADBG("audio:   %s: %d bytes, unknown magic %02x %02x %02x %02x\n",
-                 name, sz, d[0], d[1], d[2], d[3]);
-            continue;
-        }
-        e->cur_song = s;
-        e->have_song = 1;
-        e->stream = opl_stream_open(&e->cur_song, &e->bank, AUDIO_SR);
-        if (!e->stream) {
-            ADBG("audio:   %s: parsed (%d events) but the stream"
-                 " would not open\n", name, s.nev);
-            song_free(&e->cur_song); e->have_song = 0; continue;
-        }
-        strncpy(e->cur_track, name, sizeof(e->cur_track) - 1);
-        e->cur_track[sizeof(e->cur_track) - 1] = 0;
-        e->dbg_frames = 0;
-        e->dbg_peak = 0;
-        e->dbg_reported = 0;
-        ADBG("audio:   %s: %d bytes, parsed %d events, stream open,"
-             " %ld frames (%.1f s)\n",
-             name, sz, s.nev, opl_stream_total(e->stream),
-             (double)opl_stream_total(e->stream) / (double)AUDIO_SR);
-        return;
-    }
+    for (k = 0; k < 32; k++)
+        if (track_try(e, TRACKS[(start + k) % 32])) return;
     ADBG("audio: track request: level %d: NO playable lump in the"
          " whole rotation; this level is silent\n", level_no);
     /* no playable lump: this level is silent (documented) */

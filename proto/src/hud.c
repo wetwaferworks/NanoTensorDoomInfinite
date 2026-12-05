@@ -349,6 +349,13 @@ void hud_draw(image *fb, const game_t *g, const wadfile *wad,
    an announcement. Presentation only: the headless front ends
    never call this, and nothing about it reaches the event
    log. */
+void hud_draw_text(image *fb, int x, int y, const char *s,
+                   int scale, unsigned char r, unsigned char g,
+                   unsigned char b)
+{
+    fb_text_s(fb, x, y, s, scale, r, g, b);
+}
+
 void hud_draw_banner(image *fb, int level_no)
 {
     char buf[32];

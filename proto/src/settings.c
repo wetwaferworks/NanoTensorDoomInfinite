@@ -93,6 +93,20 @@ static const char DEFAULT_INI_TEXT[] =
     "# no replay key here on purpose: replay is a headless mode,\n"
     "# and headless ignores this file.\n"
     "#record =\n"
+    "\n"
+    "# difficulty: how hard the endless run is. A preset name\n"
+    "# (gentle, standard, relentless) or the four numbers below\n"
+    "# for a custom mix; the menu in the game edits these same\n"
+    "# keys and writes them back here. standard is the game as\n"
+    "# it shipped: damage 1.0, density 1.0, pickups 1.0, ramp 0.\n"
+    "# The ramp grows the damage and density scales by that\n"
+    "# fraction again on every new level (0.02 is +2% a level,\n"
+    "# compounding), computed from the level number alone.\n"
+    "#difficulty = standard\n"
+    "#enemy_damage_scale = 1.0\n"
+    "#enemy_density_scale = 1.0\n"
+    "#pickup_scale = 1.0\n"
+    "#ramp_per_level = 0.0\n"
     ;
 
 static int ci_equal(const char *a, const char *b)
@@ -188,6 +202,40 @@ static void apply_line(settings_t *s, char *line, long lineno)
     } else if (ci_equal(key, "record")) {
         strncpy(s->record, val, SETTINGS_PATH_MAX - 1);
         s->record[SETTINGS_PATH_MAX - 1] = 0;
+    } else if (ci_equal(key, "difficulty")) {
+        if (ci_equal(val, "gentle"))
+            s->diff = difficulty_preset_values(DIFF_PRESET_GENTLE);
+        else if (ci_equal(val, "standard"))
+            s->diff = difficulty_preset_values(DIFF_PRESET_STANDARD);
+        else if (ci_equal(val, "relentless"))
+            s->diff = difficulty_preset_values(DIFF_PRESET_RELENTLESS);
+        else if (ci_equal(val, "custom")) {
+            /* the name alone changes nothing: the parameter
+               keys carry the custom values */
+        } else
+            note("settings: line %ld: bad difficulty value; skipped",
+                 NULL, lineno);
+    } else if (ci_equal(key, "enemy_damage_scale") ||
+               ci_equal(key, "enemy_density_scale") ||
+               ci_equal(key, "pickup_scale") ||
+               ci_equal(key, "ramp_per_level")) {
+        char *end = NULL;
+        double v = strtod(val, &end);
+        if (end == val || *end != 0) {
+            char buf[NOTE_LEN];
+            snprintf(buf, sizeof(buf),
+                     "settings: line %ld: bad %s value; skipped",
+                     lineno, key);
+            note("%s", buf, 0);
+        } else if (ci_equal(key, "enemy_damage_scale")) {
+            s->diff.enemy_damage_scale = v;
+        } else if (ci_equal(key, "enemy_density_scale")) {
+            s->diff.enemy_density_scale = v;
+        } else if (ci_equal(key, "pickup_scale")) {
+            s->diff.pickup_scale = v;
+        } else {
+            s->diff.ramp_per_level = v;
+        }
     } else {
         char buf[NOTE_LEN];
         snprintf(buf, sizeof(buf), "settings: unknown key '%s'; ignored",
@@ -204,6 +252,8 @@ void settings_defaults(settings_t *s)
     s->have_seed = 0;
     s->seed = 1337;
     s->renderer = SETTINGS_RENDERER_UNSET;
+    s->diff = difficulty_defaults();
+    s->diff_preset = DIFF_PRESET_STANDARD;
 }
 
 /* Write the default settings file at `path`, creating it
@@ -277,6 +327,12 @@ int settings_load(settings_t *s, const char *dir)
     }
     fclose(fp);
 
+    /* Difficulty settles here, once: the parameters clamp to
+       the slider ranges and the preset is whatever the four
+       numbers match (CUSTOM when they match nothing). */
+    difficulty_sanitize(&s->diff);
+    s->diff_preset = difficulty_matching_preset(&s->diff);
+
     /* The notes speak only when the diagnostics are on, by
        the INI's own word or the environment override (the
        same rule audio_init applies; see audio.h). */
@@ -287,4 +343,109 @@ int settings_load(settings_t *s, const char *dir)
             fprintf(stderr, "settings: further notes suppressed\n");
     }
     return 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* Writing the difficulty back (the menu round)                     */
+/* ---------------------------------------------------------------- */
+
+static int is_difficulty_key_line(const char *line)
+{
+    static const char *const keys[5] = {
+        "difficulty", "enemy_damage_scale", "enemy_density_scale",
+        "pickup_scale", "ramp_per_level"
+    };
+    char key[64];
+    const char *p = line;
+    size_t n = 0;
+    int i;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '#' || *p == ';' || *p == 0 || *p == '\n') return 0;
+    while (p[n] && p[n] != '=' && p[n] != ' ' && p[n] != '\t' &&
+           p[n] != '\r' && p[n] != '\n') {
+        if (n >= sizeof(key) - 1) return 0;
+        key[n] = p[n];
+        n++;
+    }
+    key[n] = 0;
+    if (n == 0) return 0;
+    for (i = 0; i < 5; i++)
+        if (ci_equal(key, keys[i])) return 1;
+    return 0;
+}
+
+int settings_save_difficulty(const char *path,
+                             const difficulty_t *diff, int preset)
+{
+    FILE *fp;
+    char line[2048];
+    char **kept = NULL;
+    size_t nkept = 0, cap = 0;
+    int ok = 1;
+
+    fp = fopen(path, "r");
+    if (!fp) {
+        /* No file yet: create it with the default text first
+           (the first-run rule), then rewrite it below. */
+        if (!settings_write_default(path)) return 0;
+        fp = fopen(path, "r");
+        if (!fp) return 0;
+    }
+    while (fgets(line, sizeof(line), fp)) {
+        size_t len = strlen(line);
+        if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+            int c; /* an over-long line: kept whole regardless */
+            while ((c = fgetc(fp)) != EOF && c != '\n') { }
+        }
+        if (is_difficulty_key_line(line)) continue;
+        if (nkept == cap) {
+            size_t ncap = cap ? cap * 2 : 128;
+            char **nk = (char **)realloc(kept, ncap * sizeof(*nk));
+            if (!nk) { ok = 0; break; }
+            kept = nk;
+            cap = ncap;
+        }
+        kept[nkept] = (char *)malloc(strlen(line) + 1);
+        if (!kept[nkept]) { ok = 0; break; }
+        strcpy(kept[nkept], line);
+        nkept++;
+    }
+    fclose(fp);
+    if (ok) {
+        size_t i;
+        fp = fopen(path, "w");
+        if (!fp) {
+            ok = 0;
+        } else {
+            for (i = 0; i < nkept; i++)
+                if (fputs(kept[i], fp) == EOF) ok = 0;
+            if (ok && nkept > 0 &&
+                kept[nkept - 1][0] &&
+                kept[nkept - 1][strlen(kept[nkept - 1]) - 1] != '\n')
+                if (fputc('\n', fp) == EOF) ok = 0;
+            if (ok) {
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                         "\n# difficulty: written by the game's menu.\n"
+                         "difficulty = %s\n"
+                         "enemy_damage_scale = %.10g\n"
+                         "enemy_density_scale = %.10g\n"
+                         "pickup_scale = %.10g\n"
+                         "ramp_per_level = %.10g\n",
+                         difficulty_preset_name(preset),
+                         diff->enemy_damage_scale,
+                         diff->enemy_density_scale,
+                         diff->pickup_scale,
+                         diff->ramp_per_level);
+                if (fputs(buf, fp) == EOF) ok = 0;
+            }
+            if (fclose(fp) != 0) ok = 0;
+        }
+    }
+    {
+        size_t i;
+        for (i = 0; i < nkept; i++) free(kept[i]);
+        free(kept);
+    }
+    return ok;
 }

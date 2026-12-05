@@ -81,4 +81,13 @@ void hud_draw(image *fb, const game_t *g, const wadfile *wad,
    cannot reach the canonical event log. */
 void hud_draw_banner(image *fb, int level_no);
 
+/* Draw text in the built-in 3x5 glyph font (uppercase, digits
+   and a few marks; anything else draws as a space), `scale`
+   framebuffer pixels per glyph pixel. The launch menu uses
+   it as its last-resort font, under the WAD's patches and
+   STCFN font. */
+void hud_draw_text(image *fb, int x, int y, const char *s,
+                   int scale, unsigned char r, unsigned char g,
+                   unsigned char b);
+
 #endif

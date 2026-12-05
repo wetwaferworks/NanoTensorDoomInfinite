@@ -103,6 +103,14 @@ void input_apply_tick(game_t *g, const tick_input_t *in);
    otherwise "level <path>". Returns 0 on success. */
 int input_record_header(FILE *fp, int seed_mode, uint64_t seed,
                         const char *level_path);
+/* The header with a difficulty: at a non-STANDARD difficulty
+   the four parameters ride in a "# difficulty ..." comment
+   line (see input.c), so the run replays under its own
+   settings; at STANDARD the output is the shipped header,
+   byte for byte. */
+int input_record_header_d(FILE *fp, int seed_mode, uint64_t seed,
+                          const char *level_path,
+                          const difficulty_t *diff);
 int input_record_tick(FILE *fp, long tick, const tick_input_t *in);
 
 /* Read the header of a record opened for reading: fills
@@ -110,6 +118,12 @@ int input_record_tick(FILE *fp, long tick, const tick_input_t *in);
    (cap bytes). Returns 0 on success. */
 int input_record_read_header(FILE *fp, int *seed_mode, uint64_t *seed,
                              char *level_path, int cap);
+/* The header read with its difficulty: *diff receives the
+   record's parameters, or the STANDARD defaults when the
+   record carries none. */
+int input_record_read_header_d(FILE *fp, int *seed_mode,
+                               uint64_t *seed, char *level_path,
+                               int cap, difficulty_t *diff);
 /* Read one tick line. Returns 1 on a record, 0 at end of file,
    -1 on a malformed line. */
 int input_record_read_tick(FILE *fp, long *tick, tick_input_t *in);

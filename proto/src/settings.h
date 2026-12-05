@@ -60,6 +60,18 @@
  *                       no replay key: replay is a headless
  *                       driver mode, and headless ignores this
  *                       file by design.
+ *   difficulty  = gentle|standard|relentless
+ *                       a difficulty preset (see difficulty.h)
+ *   enemy_damage_scale, enemy_density_scale, pickup_scale,
+ *   ramp_per_level = number
+ *                       the four continuous difficulty
+ *                       parameters; each clamps to its slider
+ *                       range, and any of them present makes
+ *                       the difficulty CUSTOM unless the four
+ *                       together match a preset exactly.
+ *                       The menu's edits write these keys back
+ *                       (settings_save_difficulty), preserving
+ *                       every other line of the file.
  *
  * Format: one `key = value` per line; `#` and `;` start a
  * comment line; whitespace around keys and values is ignored;
@@ -72,6 +84,7 @@
 #define SETTINGS_H
 
 #include <stdint.h>
+#include "difficulty.h"
 
 #define SETTINGS_PATH_MAX 1024
 
@@ -89,6 +102,14 @@ typedef struct {
     int renderer;                 /* SETTINGS_RENDERER_* */
     char wad[SETTINGS_PATH_MAX];  /* "" = the folder scan */
     char record[SETTINGS_PATH_MAX]; /* "" = no record */
+    /* Difficulty (the menu round): the preset name and the
+       four continuous parameters of difficulty.h. The
+       parameter keys win over the preset name when both are
+       present (they are applied in file order, the preset
+       first by convention of the written file). diff_preset
+       is the preset the values match, or CUSTOM. */
+    difficulty_t diff;
+    int diff_preset;              /* DIFF_PRESET_* */
     char source[SETTINGS_PATH_MAX]; /* the file read, "" = none */
     int created;                  /* 1 when this load wrote the
                                      file first (a first run) */
@@ -108,5 +129,17 @@ void settings_defaults(settings_t *s);
    a return of 1 with s->created set is the first-run case;
    0 then means the write could not be done either. */
 int settings_load(settings_t *s, const char *dir);
+
+/* Write the difficulty back into the settings file at
+   `path` (the menu's slider and preset edits land here):
+   every line that is not one of the five difficulty keys is
+   preserved verbatim (comments, unknown keys, the player's
+   own notes), the five keys are written fresh at the end.
+   When the file does not exist it is first created with the
+   default text, as on a first run. Returns 1 on success.
+   The game reads the result on its next launch; nothing
+   re-reads it mid-run. */
+int settings_save_difficulty(const char *path,
+                             const difficulty_t *diff, int preset);
 
 #endif

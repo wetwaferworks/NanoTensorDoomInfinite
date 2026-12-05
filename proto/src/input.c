@@ -63,12 +63,28 @@ void input_apply_tick(game_t *g, const tick_input_t *in)
 /* The record                                                       */
 /* ---------------------------------------------------------------- */
 
-int input_record_header(FILE *fp, int seed_mode, uint64_t seed,
-                        const char *level_path)
+int input_record_header_d(FILE *fp, int seed_mode, uint64_t seed,
+                          const char *level_path,
+                          const difficulty_t *diff)
 {
     if (fprintf(fp, "# NanoTensor Doom: Infinite input record v1\n") < 0)
         return -1;
     if (fprintf(fp, "# rate %d\n", GAME_TICK_RATE) < 0) return -1;
+    /* The difficulty rides in a comment line: a reader that
+       predates the menu round skips it and replays at
+       STANDARD, and a current reader restores the run's own
+       settings exactly (%.17g round-trips a double). At
+       STANDARD nothing is written: the header is the shipped
+       one, byte for byte. */
+    if (diff && !difficulty_is_standard(diff)) {
+        if (fprintf(fp, "# difficulty dmg=%.17g den=%.17g"
+                    " pick=%.17g ramp=%.17g\n",
+                    diff->enemy_damage_scale,
+                    diff->enemy_density_scale,
+                    diff->pickup_scale,
+                    diff->ramp_per_level) < 0)
+            return -1;
+    }
     if (seed_mode) {
         if (fprintf(fp, "seed %llu\n", (unsigned long long)seed) < 0)
             return -1;
@@ -76,6 +92,13 @@ int input_record_header(FILE *fp, int seed_mode, uint64_t seed,
         if (fprintf(fp, "level %s\n", level_path) < 0) return -1;
     }
     return 0;
+}
+
+int input_record_header(FILE *fp, int seed_mode, uint64_t seed,
+                        const char *level_path)
+{
+    return input_record_header_d(fp, seed_mode, seed, level_path,
+                                 NULL);
 }
 
 int input_record_tick(FILE *fp, long tick, const tick_input_t *in)
@@ -103,22 +126,53 @@ static int record_line(FILE *fp, char *buf, int cap)
     }
 }
 
-int input_record_read_header(FILE *fp, int *seed_mode, uint64_t *seed,
-                             char *level_path, int cap)
+int input_record_read_header_d(FILE *fp, int *seed_mode,
+                               uint64_t *seed, char *level_path,
+                               int cap, difficulty_t *diff)
 {
     char buf[1024];
-    if (!record_line(fp, buf, (int)sizeof(buf))) return -1;
-    if (strncmp(buf, "seed ", 5) == 0) {
-        char *end = NULL;
-        unsigned long long v = strtoull(buf + 5, &end, 0);
-        if (end == buf + 5) return -1;
-        *seed_mode = 1;
-        *seed = (uint64_t)v;
-        return 0;
+    if (diff) *diff = difficulty_defaults();
+    /* Read raw lines: comment lines are scanned for the
+       difficulty line before the seed/level content line
+       ends the header. */
+    for (;;) {
+        char *p;
+        if (!fgets(buf, (int)sizeof(buf), fp)) return -1;
+        p = buf;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#') {
+            if (diff && strncmp(p, "# difficulty ", 13) == 0) {
+                double dmg, den, pick, ramp;
+                if (sscanf(p + 13, "dmg=%lf den=%lf pick=%lf"
+                           " ramp=%lf",
+                           &dmg, &den, &pick, &ramp) == 4) {
+                    diff->enemy_damage_scale = dmg;
+                    diff->enemy_density_scale = den;
+                    diff->pickup_scale = pick;
+                    diff->ramp_per_level = ramp;
+                    difficulty_sanitize(diff);
+                }
+            }
+            continue;
+        }
+        if (*p == '\n' || *p == '\r' || *p == 0) continue;
+        break;
     }
-    if (strncmp(buf, "level ", 6) == 0) {
-        char *p = buf + 6;
-        char *nl = strchr(p, '\n');
+    {
+        char *p = buf;
+        char *nl;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "seed ", 5) == 0) {
+            char *end = NULL;
+            unsigned long long v = strtoull(p + 5, &end, 0);
+            if (end == p + 5) return -1;
+            *seed_mode = 1;
+            *seed = (uint64_t)v;
+            return 0;
+        }
+        if (strncmp(p, "level ", 6) != 0) return -1;
+        p += 6;
+        nl = strchr(p, '\n');
         if (nl) *nl = 0;
         nl = strchr(p, '\r');
         if (nl) *nl = 0;
@@ -127,7 +181,13 @@ int input_record_read_header(FILE *fp, int *seed_mode, uint64_t *seed,
         *seed_mode = 0;
         return 0;
     }
-    return -1;
+}
+
+int input_record_read_header(FILE *fp, int *seed_mode, uint64_t *seed,
+                             char *level_path, int cap)
+{
+    return input_record_read_header_d(fp, seed_mode, seed,
+                                      level_path, cap, NULL);
 }
 
 int input_record_read_tick(FILE *fp, long *tick, tick_input_t *in)

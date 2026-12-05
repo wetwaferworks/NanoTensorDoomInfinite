@@ -89,6 +89,15 @@ static void reset_level(game_t *g)
 static int chain_produce(game_t *g)
 {
     int tries;
+    /* The level this production will become is always
+       level_no + 1 (level 1 during init, the next level at
+       every refill): set the generator's difficulty scales
+       for exactly that level, ramp included, before any
+       production. At STANDARD both scales are 1.0 and the
+       produced bytes are the shipped generator's. */
+    gen_set_scales(
+        difficulty_eff_density(&g->diff, g->level_no + 1),
+        g->diff.pickup_scale);
     for (tries = 0; tries < 1000; tries++) {
         gen_level_t gl;
         level tmp;
@@ -144,12 +153,15 @@ static int chain_load_next(game_t *g)
     return 0;
 }
 
-int game_init_fixed(game_t *g, const level *src,
-                    game_event_fn cb, void *ctx)
+int game_init_fixed_d(game_t *g, const level *src,
+                      const difficulty_t *diff,
+                      game_event_fn cb, void *ctx)
 {
     memset(g, 0, sizeof(*g));
     g->cb = cb;
     g->cb_ctx = ctx;
+    g->diff = diff ? *diff : difficulty_defaults();
+    difficulty_sanitize(&g->diff);
     g->health = GAME_MAX_HEALTH;
     g->ammo = GAME_START_AMMO;
     g->chain = 0;
@@ -159,18 +171,33 @@ int game_init_fixed(game_t *g, const level *src,
     return 0;
 }
 
-int game_init_chain(game_t *g, uint64_t seed,
+int game_init_fixed(game_t *g, const level *src,
                     game_event_fn cb, void *ctx)
+{
+    return game_init_fixed_d(g, src, NULL, cb, ctx);
+}
+
+int game_init_chain_d(game_t *g, uint64_t seed,
+                      const difficulty_t *diff,
+                      game_event_fn cb, void *ctx)
 {
     memset(g, 0, sizeof(*g));
     g->cb = cb;
     g->cb_ctx = ctx;
+    g->diff = diff ? *diff : difficulty_defaults();
+    difficulty_sanitize(&g->diff);
     g->health = GAME_MAX_HEALTH;
     g->ammo = GAME_START_AMMO;
     g->chain = 1;
     g->seed = seed;
     g->gen_index = 0;
     return chain_load_next(g);
+}
+
+int game_init_chain(game_t *g, uint64_t seed,
+                    game_event_fn cb, void *ctx)
+{
+    return game_init_chain_d(g, seed, NULL, cb, ctx);
 }
 
 void game_free(game_t *g)
@@ -503,8 +530,16 @@ static void interactions(game_t *g)
             if (g->armor > GAME_MAX_ARMOR) g->armor = GAME_MAX_ARMOR;
             emit(g, EV_ARMOR_PICKUP, g->armor, 0);
         } else if (e->kind == 'E' && e->cooldown == 0) {
-            int dmg = GAME_ENEMY_DAMAGE;
+            /* Contact damage: the base hit scaled by the
+               difficulty's damage scale at this level (the
+               ramp included), rounded half up. STANDARD is
+               the base 10, exactly as shipped. */
+            int dmg = (int)(GAME_ENEMY_DAMAGE *
+                            difficulty_eff_damage(&g->diff,
+                                                  g->level_no) +
+                            0.5);
             int absorbed;
+            if (dmg < 1) dmg = 1;
             e->cooldown = GAME_ENEMY_COOLDOWN;
             /* Armor absorbs half the hit, rounding down (10
                damage absorbs exactly 5), limited by the armor

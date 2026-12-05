@@ -104,6 +104,7 @@
 #include "pngw.h"
 #include "input.h"
 #include "audio.h"
+#include "menu.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -1776,6 +1777,7 @@ static int run_replay(const char *wadpath, const char *recordpath)
     int seed_mode = 0;
     uint64_t seed = 0;
     char levelpath[1024];
+    difficulty_t diff;
     long expect = 0;
     int rc = 0;
 
@@ -1792,17 +1794,25 @@ static int run_replay(const char *wadpath, const char *recordpath)
         wad_free(&wad);
         return 1;
     }
-    if (input_record_read_header(rf, &seed_mode, &seed, levelpath,
-                                 (int)sizeof(levelpath)) != 0) {
+    if (input_record_read_header_d(rf, &seed_mode, &seed, levelpath,
+                                   (int)sizeof(levelpath),
+                                   &diff) != 0) {
         fprintf(stderr, "replay: bad record header\n");
         fclose(rf);
         wad_free(&wad);
         return 2;
     }
+    /* The record replays under its own difficulty: the header
+       carried it, and a record without one is STANDARD. */
+    if (!difficulty_is_standard(&diff))
+        printf("input difficulty dmg=%.17g den=%.17g pick=%.17g"
+               " ramp=%.17g\n",
+               diff.enemy_damage_scale, diff.enemy_density_scale,
+               diff.pickup_scale, diff.ramp_per_level);
     if (seed_mode) {
         printf("input session seed=%llu\n", (unsigned long long)seed);
         fflush(stdout);
-        if (game_init_chain(&g, seed, log_event, &lc) != 0) {
+        if (game_init_chain_d(&g, seed, &diff, log_event, &lc) != 0) {
             fprintf(stderr, "game init failed\n");
             fclose(rf);
             wad_free(&wad);
@@ -1818,7 +1828,7 @@ static int run_replay(const char *wadpath, const char *recordpath)
             wad_free(&wad);
             return 1;
         }
-        if (game_init_fixed(&g, &lv, log_event, &lc) != 0) {
+        if (game_init_fixed_d(&g, &lv, &diff, log_event, &lc) != 0) {
             fprintf(stderr, "game init failed\n");
             level_free(&lv);
             fclose(rf);
@@ -2000,6 +2010,189 @@ static int run_audiotest(const char *wadpath, uint64_t seed, int nlevels)
     wad_free(&wad);
     return 0;
 }
+/* ---------------------------------------------------------------- */
+/* Mode 9: --menutest (the menu round): drive the launch menu      */
+/* with scripted keys and capture its screens as PNGs, so the      */
+/* menu's WAD-art path is exercised on the bench (the Win32         */
+/* front end runs the same menu.c). Also the difficulty stress:    */
+/* --diffstress plays a long chain at RELENTLESS (ramp and all)    */
+/* through the solve driver.                                       */
+/* ---------------------------------------------------------------- */
+
+static int menutest_shot(menu_t *m, image *fb, const wadfile *wad,
+                         const char *outdir, const char *name)
+{
+    char path[1024];
+    menu_draw(m, fb, wad);
+    snprintf(path, sizeof(path), "%s/%s", outdir, name);
+    if (png_write(path, fb) != 0) {
+        fprintf(stderr, "menutest: cannot write %s\n", path);
+        return 1;
+    }
+    printf("menutest snap %s\n", path);
+    return 0;
+}
+
+static int run_menutest(const char *wadpath, const char *outdir)
+{
+    wadfile wad;
+    menu_t m;
+    image *fb;
+    difficulty_t d = difficulty_defaults();
+    int i, rc = 1;
+
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "menutest: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    menu_init(&m, &wad, &d, DIFF_PRESET_STANDARD, 0);
+    printf("menutest art titlepic=%d m_doom=%d m_ngame=%d"
+           " m_option=%d m_quitg=%d skull=%d%d stcfn=%d\n",
+           m.has_titlepic, m.has_m_doom, m.has_m_ngame,
+           m.has_m_option, m.has_m_quitg, m.has_skull[0],
+           m.has_skull[1], menu_stcfn_count(&m));
+    fb = img_new(640, 400);
+    if (!fb) { menu_free(&m); wad_free(&wad); return 1; }
+    if (menutest_shot(&m, fb, &wad, outdir,
+                      "menu_main.png") != 0) goto out;
+    for (i = 0; i < 16; i++) menu_draw(&m, fb, &wad);
+    if (menutest_shot(&m, fb, &wad, outdir,
+                      "menu_main_skull2.png") != 0) goto out;
+    /* NEW GAME -> the difficulty select */
+    if (menu_key(&m, MENU_KEY_ENTER) != MENU_ACT_NONE) goto out;
+    if (menutest_shot(&m, fb, &wad, outdir,
+                      "menu_difficulty.png") != 0) goto out;
+    /* walk to RELENTLESS and look at its numbers (no Enter:
+       that would start the run) */
+    menu_key(&m, MENU_KEY_DOWN);
+    menu_key(&m, MENU_KEY_DOWN);
+    if (menutest_shot(&m, fb, &wad, outdir,
+                      "menu_difficulty_relentless.png") != 0)
+        goto out;
+    /* back out, into OPTIONS, move the damage slider */
+    menu_key(&m, MENU_KEY_ESC);
+    menu_key(&m, MENU_KEY_DOWN);
+    if (menu_key(&m, MENU_KEY_ENTER) != MENU_ACT_NONE) goto out;
+    if (menu_key(&m, MENU_KEY_RIGHT) != MENU_ACT_CHANGED) {
+        fprintf(stderr, "menutest: slider did not report a"
+                " change\n");
+        goto out;
+    }
+    if (menutest_shot(&m, fb, &wad, outdir,
+                      "menu_options.png") != 0) goto out;
+    printf("menutest ok dirty=%d preset=%s dmg=%.3f\n",
+           m.dirty, difficulty_preset_name(m.preset),
+           m.diff.enemy_damage_scale);
+    rc = 0;
+out:
+    img_free(fb);
+    menu_free(&m);
+    wad_free(&wad);
+    return rc;
+}
+
+static int run_diffstress(const char *wadpath, const char *seedstr,
+                          const char *countstr)
+{
+    wadfile wad;
+    game_t g;
+    logctx lc;
+    drive_ctx dc;
+    uint64_t seed;
+    int nlevels, solved = 0;
+    char *end = NULL;
+    difficulty_t d = difficulty_preset_values(DIFF_PRESET_RELENTLESS);
+
+    seed = strtoull(seedstr, &end, 0);
+    if (end == seedstr || *end != 0) {
+        fprintf(stderr, "diffstress: bad seed %s\n", seedstr);
+        return 2;
+    }
+    nlevels = atoi(countstr);
+    if (nlevels < 1) {
+        fprintf(stderr, "diffstress: level count must be >= 1\n");
+        return 2;
+    }
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "diffstress: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    memset(&lc, 0, sizeof(lc));
+    lc.g = &g;
+    memset(&dc, 0, sizeof(dc));
+    dc.g = &g;
+    dc.lc = &lc;
+    dc.wad = &wad;
+    if (game_init_chain_d(&g, seed, &d, log_event, &lc) != 0) {
+        fprintf(stderr, "diffstress: could not generate level 1\n");
+        wad_free(&wad);
+        return 1;
+    }
+    printf("diffstress begin seed=%llu levels=%d difficulty"
+           " dmg=%.17g den=%.17g pick=%.17g ramp=%.17g\n",
+           (unsigned long long)seed, nlevels,
+           d.enemy_damage_scale, d.enemy_density_scale,
+           d.pickup_scale, d.ramp_per_level);
+    solved = 0;
+    while (solved < nlevels) {
+        if (solve_current_level(&dc) != 0) break;
+        solved++;
+    }
+    printf("diffstress play phase: levels_solved=%d of %d "
+           "deaths=%d keys=%d doors=%d skips=%d\n",
+           solved, nlevels, lc.death_events, lc.key_events,
+           lc.door_events, lc.skip_events);
+    game_free(&g);
+    if (solved == nlevels) {
+        printf("diffstress summary: FULL PLAY PASS\n");
+        wad_free(&wad);
+        return 0;
+    }
+    /* The ramp is designed to outscale a player eventually;
+       the scripted driver is no exception. The completion
+       phase proves the other half of the contract on a
+       fresh chain: all nlevels levels generate at these
+       scales, pass the game's strict re-verification on
+       install (zero skips), and complete through the real
+       engine (the driver steps onto each exit pad and the
+       normal completion path fires, lookahead included). */
+    {
+        game_t g2;
+        logctx lc2;
+        int done = 0, ok = 1;
+        memset(&lc2, 0, sizeof(lc2));
+        lc2.g = &g2;
+        if (game_init_chain_d(&g2, seed, &d, log_event, &lc2) != 0) {
+            printf("diffstress: completion phase init failed\n");
+            wad_free(&wad);
+            return 1;
+        }
+        while (done < nlevels && ok) {
+            int ex, ey, tries, before;
+            if (find_cell(&g2.lv, 'X', &ex, &ey) != 0) { ok = 0; break; }
+            before = lc2.complete_events;
+            for (tries = 0; tries < 500; tries++) {
+                g2.pl.x = ex + 0.5;
+                g2.pl.y = ey + 0.5;
+                game_tick(&g2, 0.0, 0.0);
+                if (lc2.complete_events > before) break;
+            }
+            if (lc2.complete_events <= before) ok = 0;
+            else done++;
+        }
+        printf("diffstress completion phase: levels_completed=%d "
+               "of %d skips=%d deaths=%d\n",
+               done, nlevels, lc2.skip_events, lc2.death_events);
+        printf("diffstress summary: %s\n",
+               ok ? "GENERATION AND COMPLETION PASS "
+                    "(play phase partial, see above)"
+                  : "FAILED in completion phase");
+        game_free(&g2);
+        wad_free(&wad);
+        return ok ? 0 : 1;
+    }
+}
+
 int main(int argc, char **argv)
 {
     /* Renderer flags are stripped before the modes parse
@@ -2092,6 +2285,20 @@ int main(int argc, char **argv)
         }
         return run_audiotest(argv[2], strtoull(argv[3], NULL, 0),
                              atoi(argv[4]));
+    }
+    if (argc >= 2 && strcmp(argv[1], "--menutest") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --menutest <wad> <outdir>\n");
+            return 2;
+        }
+        return run_menutest(argv[2], argv[3]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--diffstress") == 0) {
+        if (argc < 5) {
+            fprintf(stderr, "usage: headless --diffstress <wad> <seed> <nlevels>\n");
+            return 2;
+        }
+        return run_diffstress(argv[2], argv[3], argv[4]);
     }
     return run_script(argc, argv);
 }

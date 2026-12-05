@@ -281,6 +281,26 @@ static void shuffle(int *a, int n, gen_rng_t *r)
     }
 }
 
+/* Difficulty scaling of dealt counts (see genlib.h). The
+   defaults are 1.0 and the helper returns its input untouched
+   at 1.0, so the unscaled generator is byte-identical. */
+static double g_density_scale = 1.0;
+static double g_pickup_scale = 1.0;
+
+void gen_set_scales(double density_scale, double pickup_scale)
+{
+    g_density_scale = density_scale;
+    g_pickup_scale = pickup_scale;
+}
+
+static int scale_count(int n, double s)
+{
+    int v;
+    if (s == 1.0 || n <= 0) return n;
+    v = (int)(n * s + 0.5);
+    return v < 0 ? 0 : v;
+}
+
 /* Quality gate for the carved families (LOOP, ROOMS): with
  * doors open, EVERY open (non-'#') cell of the grid must be
  * reachable from (sx,sy). The strict verifier only requires
@@ -313,12 +333,16 @@ static void deal_dressing(gen_rng_t *r, char *g, const int *rest,
     ne = 2 + (int)gen_rand_below(r, 4);                 /* 2..5 enemies */
     if (W * H >= 200) ne += (int)gen_rand_below(r, 3);  /* up to 7, big grids */
     nh = 1 + (int)gen_rand_below(r, 3);                 /* 1..3 health */
+    ne = scale_count(ne, g_density_scale);   /* difficulty: density */
+    nh = scale_count(nh, g_pickup_scale);    /* difficulty: pickups */
     if (ne > nR) ne = nR;
     if (nh > nR - ne) nh = nR - ne;
     for (i = 0; i < ne; i++) g[rest[i]] = 'E';
     for (i = 0; i < nh; i++) g[rest[ne + i]] = 'H';
     na = 1 + (int)gen_rand_below(r, 2);                 /* 1..2 ammo */
     nr = gen_rand_below(r, 4) == 0 ? 1 : 0;             /* armor: 1 in 4 */
+    na = scale_count(na, g_pickup_scale);
+    nr = scale_count(nr, g_pickup_scale);
     if (na > nR - ne - nh) na = nR - ne - nh;
     if (nr > nR - ne - nh - na) nr = nR - ne - nh - na;
     for (i = 0; i < na; i++) g[rest[ne + nh + i]] = 'A';
@@ -384,6 +408,8 @@ static int gen_attempt(gen_rng_t *r, char *g, int W, int H)
     ne = 2 + (int)gen_rand_below(r, 4);                 /* 2..5 enemies */
     if (W * H >= 200) ne += (int)gen_rand_below(r, 3);  /* up to 7, big grids */
     nh = 1 + (int)gen_rand_below(r, 3);                 /* 1..3 health */
+    ne = scale_count(ne, g_density_scale);   /* difficulty: density */
+    nh = scale_count(nh, g_pickup_scale);    /* difficulty: pickups */
     if (ne > nR) ne = nR;
     if (nh > nR - ne) nh = nR - ne;
     for (i = 0; i < ne; i++) g[rest[i]] = 'E';
@@ -397,6 +423,8 @@ static int gen_attempt(gen_rng_t *r, char *g, int W, int H)
      * guarantee is unaffected. */
     na = 1 + (int)gen_rand_below(r, 2);                 /* 1..2 ammo */
     nr = gen_rand_below(r, 4) == 0 ? 1 : 0;             /* armor: 1 in 4 */
+    na = scale_count(na, g_pickup_scale);
+    nr = scale_count(nr, g_pickup_scale);
     if (na > nR - ne - nh) na = nR - ne - nh;
     if (nr > nR - ne - nh - na) nr = nR - ne - nh - na;
     for (i = 0; i < na; i++) g[rest[ne + nh + i]] = 'A';
