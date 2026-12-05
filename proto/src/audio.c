@@ -166,6 +166,13 @@ audio_engine *audio_init(const wadfile *wad)
     sfx_load(e, AUDIO_SFX_PISTOL, "DSPISTOL");
     sfx_load(e, AUDIO_SFX_DOOR, "DSDOROPN");
     sfx_load(e, AUDIO_SFX_ITEMUP, "DSITEMUP");
+    sfx_load(e, AUDIO_SFX_PAIN, "DSPLPAIN");
+    sfx_load(e, AUDIO_SFX_DIE, "DSPLDIE");
+    sfx_load(e, AUDIO_SFX_ENEMY_PAIN, "DSPOPAIN");
+    sfx_load(e, AUDIO_SFX_ENEMY_DIE, "DSSGTDTH");
+    sfx_load(e, AUDIO_SFX_ENEMY_ATTACK, "DSSGTATK");
+    sfx_load(e, AUDIO_SFX_GETPOW, "DSGETPOW");
+    sfx_load(e, AUDIO_SFX_TELEPT, "DSTELEPT");
     atomic_init(&e->track_seq, 0);
     atomic_init(&e->track_level, 0);
     atomic_init(&e->sfx_head, 0);

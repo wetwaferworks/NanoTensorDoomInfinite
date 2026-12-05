@@ -1882,10 +1882,18 @@ static void at_event(void *vctx, int ev, int a, int b)
     case EV_LEVEL_START: audio_request_track(at->ae, a); break;
     case EV_SHOT: audio_sfx(at->ae, AUDIO_SFX_PISTOL); break;
     case EV_DOOR_OPEN: audio_sfx(at->ae, AUDIO_SFX_DOOR); break;
+    case EV_DAMAGE:
+        audio_sfx(at->ae, AUDIO_SFX_ENEMY_ATTACK);
+        audio_sfx(at->ae, AUDIO_SFX_PAIN);
+        break;
+    case EV_DEATH: audio_sfx(at->ae, AUDIO_SFX_DIE); break;
+    case EV_LEVEL_COMPLETE: audio_sfx(at->ae, AUDIO_SFX_TELEPT); break;
+    case EV_ENEMY_HIT: audio_sfx(at->ae, AUDIO_SFX_ENEMY_PAIN); break;
+    case EV_ENEMY_DOWN: audio_sfx(at->ae, AUDIO_SFX_ENEMY_DIE); break;
     case EV_KEY:
+    case EV_ARMOR_PICKUP: audio_sfx(at->ae, AUDIO_SFX_GETPOW); break;
     case EV_HEAL:
-    case EV_AMMO_PICKUP:
-    case EV_ARMOR_PICKUP: audio_sfx(at->ae, AUDIO_SFX_ITEMUP); break;
+    case EV_AMMO_PICKUP: audio_sfx(at->ae, AUDIO_SFX_ITEMUP); break;
     default: break;
     }
 }

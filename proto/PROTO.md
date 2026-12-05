@@ -1510,12 +1510,48 @@ slot (N-1) mod 32 of the Doom II rotation (D_RUNNIN first)
 and walks forward to the first lump the WAD actually
 carries; a lump is dispatched by its magic, "MUS\x1a" to the
 MUS parser (an owned DOOM2.WAD) and "MThd" to the MIDI
-parser (Freedoom). The track loops. Effects are the pistol
-(DSPISTOL), the door (DSDOROPN), and the pickup (DSITEMUP),
-decoded from the DMX lump format, resampled by linear
+parser (Freedoom). The track loops. Effects are decoded
+from the DMX lump format, resampled by linear
 interpolation to the output rate, and mixed under the
 music; a WAD missing a lump simply has no such effect. M
 toggles mute in the Win32 front end.
+
+The full event-to-lump map (added Dec 4, 2026, the full
+sound round). Every entry rides the same queue-claim call
+as the original three; a claim that finds the voice pool
+full drops silently, and a lump the WAD does not carry
+stays silent: no synthesized substitute is ever made.
+
+| Game event | Lump | Voice |
+|---|---|---|
+| EV_SHOT | DSPISTOL | the pistol |
+| EV_DOOR_OPEN | DSDOROPN | the door |
+| EV_HEAL, EV_AMMO_PICKUP | DSITEMUP | the pickup |
+| EV_KEY, EV_ARMOR_PICKUP | DSGETPOW | key and armor, the powerup class |
+| EV_DAMAGE | DSSGTATK, then DSPLPAIN | the bite that lands, and the marine's hurt grunt |
+| EV_DEATH | DSPLDIE | the marine's death cry, before the level restarts |
+| EV_ENEMY_HIT | DSPOPAIN | an enemy takes a hit |
+| EV_ENEMY_DOWN | DSSGTDTH | an enemy goes down |
+| EV_LEVEL_COMPLETE | DSTELEPT | the exit teleport pad |
+
+The pain grunt needs no throttle of its own: EV_DAMAGE
+fires only when a hit actually lands, and the sim lands
+hits on its enemy-cooldown discipline, so the grunt can
+never machine-gun. The enemy family is the pinky set the
+engine's enemy art belongs to (sight DSSGTSIT and attack
+DSSGTATK; pain DSPOPAIN and death DSSGTDTH are the shared
+monster lumps). Two honest limits: enemy sight has no
+voice, because the sim emits no aggro event and adding one
+would change the event stream the determinism gates hash;
+and there is no weapon-pickup voice (DSWPNUP), because the
+sim has no weapon-pickup event. Freedoom carries every
+lump above except DSPLDIE, so a Freedoom death is silent;
+DOOM2.WAD carries them all. The audio debug narration
+names each new lookup the same way it names the original
+three. All gates (solve 1337 x5, solve 424242 x10,
+looptest, combattest, inputtest both seeds, audiotest
+identity, statictest both renderers) re-ran twice and are
+byte-identical to the pre-round baselines.
 
 The synth was restructured first: `opl_stream_fill` renders
 a song a chunk at a time into the caller's buffer, and the

@@ -90,6 +90,13 @@ enum {
     AUDIO_SFX_PISTOL = 0,
     AUDIO_SFX_DOOR,
     AUDIO_SFX_ITEMUP,
+    AUDIO_SFX_PAIN,         /* DSPLPAIN: the marine's hurt grunt */
+    AUDIO_SFX_DIE,          /* DSPLDIE: the marine's death cry */
+    AUDIO_SFX_ENEMY_PAIN,   /* DSPOPAIN: an enemy takes a hit */
+    AUDIO_SFX_ENEMY_DIE,    /* DSSGTDTH: an enemy goes down */
+    AUDIO_SFX_ENEMY_ATTACK, /* DSSGTATK: the bite that lands */
+    AUDIO_SFX_GETPOW,       /* DSGETPOW: key and armor pickups */
+    AUDIO_SFX_TELEPT,       /* DSTELEPT: the exit teleport */
     AUDIO_SFX_COUNT
 };
 

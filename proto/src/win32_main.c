@@ -143,7 +143,7 @@ static void win_log_event(void *ctx, int ev, int a, int b)
                g->lv.enemy_sprite);
         break;
     case EV_KEY:
-        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        audio_sfx(g_audio, AUDIO_SFX_GETPOW);
         printf("event KEY level=%d\n", g->level_no); break;
     case EV_DOOR_OPEN:
         audio_sfx(g_audio, AUDIO_SFX_DOOR);
@@ -153,10 +153,16 @@ static void win_log_event(void *ctx, int ev, int a, int b)
         printf("event HEAL health=%d\n", a); break;
     case EV_DAMAGE:
         g_grimace_frames = 15;
+        audio_sfx(g_audio, AUDIO_SFX_ENEMY_ATTACK);
+        audio_sfx(g_audio, AUDIO_SFX_PAIN);
         printf("event DAMAGE health=%d armor=%d\n", a, b);
         break;
-    case EV_DEATH:          printf("event DEATH deaths=%d\n", a); break;
-    case EV_LEVEL_COMPLETE: printf("event LEVEL_COMPLETE level=%d\n", a); break;
+    case EV_DEATH:
+        audio_sfx(g_audio, AUDIO_SFX_DIE);
+        printf("event DEATH deaths=%d\n", a); break;
+    case EV_LEVEL_COMPLETE:
+        audio_sfx(g_audio, AUDIO_SFX_TELEPT);
+        printf("event LEVEL_COMPLETE level=%d\n", a); break;
     case EV_GEN_SKIP:
         printf("event GEN_SKIP index=%d verdict=%s\n", a,
                b == -1 ? "PARSE" : b == -2 ? "REVERIFY"
@@ -166,13 +172,17 @@ static void win_log_event(void *ctx, int ev, int a, int b)
         audio_sfx(g_audio, AUDIO_SFX_PISTOL);
         printf("event SHOT ammo=%d\n", a); break;
     case EV_DRYFIRE:        printf("event DRYFIRE\n"); break;
-    case EV_ENEMY_HIT:      printf("event ENEMY_HIT enemy=%d enemy_health=%d\n", a, b); break;
-    case EV_ENEMY_DOWN:     printf("event ENEMY_DOWN enemy=%d\n", a); break;
+    case EV_ENEMY_HIT:
+        audio_sfx(g_audio, AUDIO_SFX_ENEMY_PAIN);
+        printf("event ENEMY_HIT enemy=%d enemy_health=%d\n", a, b); break;
+    case EV_ENEMY_DOWN:
+        audio_sfx(g_audio, AUDIO_SFX_ENEMY_DIE);
+        printf("event ENEMY_DOWN enemy=%d\n", a); break;
     case EV_AMMO_PICKUP:
         audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
         printf("event AMMO_PICKUP ammo=%d\n", a); break;
     case EV_ARMOR_PICKUP:
-        audio_sfx(g_audio, AUDIO_SFX_ITEMUP);
+        audio_sfx(g_audio, AUDIO_SFX_GETPOW);
         printf("event ARMOR_PICKUP armor=%d\n", a); break;
     default: break;
     }
