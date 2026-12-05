@@ -51,6 +51,14 @@
    mode starts at seed 1337. The game only ever reads a
    player-supplied WAD; nothing of it ships with the game.
 
+   SETTINGS: a DoomInfinite.ini next to the exe (see
+   settings.h) can carry the seed, the starting renderer,
+   the initial mute, an explicit WAD, an input record path,
+   and the audio diagnostics switch. It is read once, here at
+   startup, before anything else; the command line wins over
+   it wherever both speak. With no INI the defaults are the
+   shipped behavior, exactly.
+
    Controls: W/S or Up/Down walk, A/D strafe, Left/Right or
    Q/E turn, Space or F fire, Shift run, Esc quit. Mouse:
    click the window to capture the mouse (cursor hidden and
@@ -84,6 +92,7 @@
 #include "hud.h"
 #include "input.h"
 #include "audio.h"
+#include "settings.h"
 #include "build_stamp.h"
 
 #ifndef M_PI
@@ -699,6 +708,19 @@ int main(int argc, char **argv)
     char *fargv[64];
     int fargc = 0;
     int i;
+    settings_t settings;
+    char dir[MAX_PATH + 2];
+
+    /* Settings latch first, before any argument is read: the
+       INI supplies the defaults the command line then wins
+       over, key by key (see settings.h). */
+    settings_defaults(&settings);
+    exe_dir(dir, sizeof(dir));
+    if (settings_load(&settings, dir))
+        printf("doom_win: settings from %s\n", settings.source);
+    if (settings.renderer == SETTINGS_RENDERER_3D) g_use3d = 1;
+    if (settings.renderer == SETTINGS_RENDERER_RAYCAST) g_use3d = 0;
+    audio_debug_preset(settings.audio_debug);
 
     /* renderer flags and --record are stripped wherever they
        appear; what remains is the classic positional list */
@@ -730,22 +752,31 @@ int main(int argc, char **argv)
             "DOOM2.WAD", "doom2.wad", "DOOM.WAD", "doom.wad",
             "freedoom2.wad", "assets\\freedoom2.wad", NULL
         };
-        char dir[MAX_PATH + 2];
         int ni;
-        exe_dir(dir, sizeof(dir));
-        for (ni = 0; names[ni]; ni++) {
-            snprintf(auto_wad, sizeof(auto_wad), "%s%s", dir, names[ni]);
-            if (GetFileAttributesA(auto_wad) != INVALID_FILE_ATTRIBUTES)
-                break;
-        }
-        if (!names[ni])
-            /* nothing found: keep the classic default path so
-               the load error below names the expected file */
-            snprintf(auto_wad, sizeof(auto_wad), "%sfreedoom2.wad", dir);
-        wadpath = auto_wad;
         use_seed = 1;
-        seed = 1337;
-        printf("doom_win: no arguments, playing at seed 1337\n");
+        seed = settings.seed; /* the INI seed; 1337 by default */
+        if (settings.wad[0]) {
+            /* an explicit WAD from the INI, used as written,
+               in place of the folder scan */
+            wadpath = settings.wad;
+        } else {
+            for (ni = 0; names[ni]; ni++) {
+                snprintf(auto_wad, sizeof(auto_wad), "%s%s",
+                         dir, names[ni]);
+                if (GetFileAttributesA(auto_wad) !=
+                    INVALID_FILE_ATTRIBUTES)
+                    break;
+            }
+            if (!names[ni])
+                /* nothing found: keep the classic default path
+                   so the load error below names the expected
+                   file */
+                snprintf(auto_wad, sizeof(auto_wad),
+                         "%sfreedoom2.wad", dir);
+            wadpath = auto_wad;
+        }
+        printf("doom_win: no arguments, playing at seed %llu\n",
+               (unsigned long long)seed);
         printf("doom_win: WAD: %s\n", wadpath);
     } else {
         wadpath = argv[1];
@@ -781,6 +812,9 @@ int main(int argc, char **argv)
     g_audio = audio_init(&wad);
     if (!g_audio)
         printf("doom_win: sound module unavailable; running silent\n");
+    if (g_audio && settings.mute)
+        audio_set_muted(g_audio, 1); /* the INI's starting mute;
+                                        M unmutes in the loop */
     if (hud_art_load(&wad, &g_hudart) != 0)
         printf("doom_win: no ST* status bar art in this WAD;"
                " drawn HUD instead\n");
@@ -823,6 +857,9 @@ int main(int argc, char **argv)
            (g_use3d && g_sc3 && scene3d_has_walls(g_sc3)) ? "3D" : "DDA",
            GAME_TICK_RATE);
 
+    if (!recordpath && settings.record[0])
+        recordpath = settings.record; /* the INI's record path;
+                                         --record already won */
     if (recordpath) {
         g_record_fp = fopen(recordpath, "w");
         if (!g_record_fp) {
@@ -902,8 +939,10 @@ int main(int argc, char **argv)
            " Esc quits\n");
     if (g_audio) {
         audio_out_start();
-        printf("doom_win: sound on (M mutes); music and effects"
-               " come from the loaded WAD\n");
+        printf("doom_win: sound %s (M %s); music and effects"
+               " come from the loaded WAD\n",
+               audio_muted(g_audio) ? "muted" : "on",
+               audio_muted(g_audio) ? "unmutes" : "mutes");
     }
 
     memset(&g_bmi, 0, sizeof(g_bmi));

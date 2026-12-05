@@ -272,6 +272,14 @@ compiler.
    console window stays open behind the game showing the
    event log; close either window to quit.
 
+Optional settings live in `DoomInfinite.ini`, next to the
+exe: the starting seed, the renderer (`3d` or `raycast`),
+starting muted, an explicit WAD path, an input-record path,
+and the sound module's debug diagnostics. Every key ships
+commented out, so the file changes nothing until you edit
+it; the file itself documents each key. Command line options
+win over the file wherever both speak.
+
 The exe is a single self-contained file built from the pure C
 source in this repository: Win32 API only, importing nothing
 but KERNEL32, USER32, GDI32 and the system C runtime, all part

@@ -12,13 +12,22 @@
 #include "opl.h"
 
 /* Diagnostics (see audio.h): enabled once, at audio_init, by
-   the DOOM_AUDIO_DEBUG environment variable; stderr only, and
-   only from the audio thread and setup, never from the sim's
-   atomic calls. Off by default, and when off the module's
-   behavior and output are exactly as before. */
+   the settings file's audio_debug key (the front end presets
+   it below, before audio_init) or by the DOOM_AUDIO_DEBUG
+   environment variable, which when present forces them on
+   over the file. stderr only, and only from the audio thread
+   and setup, never from the sim's atomic calls. Off by
+   default, and when off the module's behavior and output are
+   exactly as before. */
 static int g_audio_debug = 0;
+static int g_audio_debug_preset = 0;
 #define ADBG(...) do { if (g_audio_debug) { \
     fprintf(stderr, __VA_ARGS__); fflush(stderr); } } while (0)
+
+void audio_debug_preset(int on)
+{
+    g_audio_debug_preset = on ? 1 : 0;
+}
 
 /* The Doom II music rotation, in map order. Level N starts at
    slot (N-1) mod 32 and walks forward to the first lump the
@@ -138,6 +147,7 @@ audio_engine *audio_init(const wadfile *wad)
     e = (audio_engine *)calloc(1, sizeof(audio_engine));
     if (!e) return NULL;
     e->wad = wad;
+    g_audio_debug = g_audio_debug_preset;
     if (getenv("DOOM_AUDIO_DEBUG")) g_audio_debug = 1;
     idx = wad_find(wad, "GENMIDI");
     if (idx >= 0) {

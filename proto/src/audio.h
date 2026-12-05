@@ -40,12 +40,15 @@
  * the OS audio stack itself adds. The ring's capacity stays
  * 65,536 frames; the bound, not the capacity, is the policy.
  *
- * DIAGNOSTICS: with the environment variable DOOM_AUDIO_DEBUG
- * set, the module logs to stderr: what audio_init found in
- * the WAD (GENMIDI, effect samples), and for every track
- * request each lump tried (name, size, magic, parse result)
- * and the first second's rendered peak of the chosen track.
- * Off by default; the log never touches the game's event log.
+ * DIAGNOSTICS: with the settings file's audio_debug key on
+ * (DoomInfinite.ini, see settings.h), or the environment
+ * variable DOOM_AUDIO_DEBUG set (its presence forces the
+ * diagnostics on over the file), the module logs to stderr:
+ * what audio_init found in the WAD (GENMIDI, effect samples),
+ * and for every track request each lump tried (name, size,
+ * magic, parse result) and the first second's rendered peak
+ * of the chosen track. Off by default; the log never touches
+ * the game's event log.
  *   Nothing in the game core knows this module exists: the
  *   front ends hook it to the same event callback that prints
  *   the log, and the battery proves the point (event logs with
@@ -100,6 +103,12 @@ typedef struct audio_engine audio_engine;
    and calls audio_produce from it. */
 audio_engine *audio_init(const wadfile *wad);
 void audio_shutdown(audio_engine *e);
+
+/* Preset the diagnostics flag from the settings file (see
+   settings.h), before audio_init. The DOOM_AUDIO_DEBUG
+   environment variable, when present, still forces the
+   diagnostics on at audio_init over this preset. */
+void audio_debug_preset(int on);
 
 /* --- sim-side calls: atomics only, never blocking --- */
 

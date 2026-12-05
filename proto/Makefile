@@ -8,7 +8,7 @@ CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra
 LDLIBS   = -lm
 
 CORE = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/pngw.c src/input.c src/audio.c src/song.c src/midi.c src/mus.c src/genmidi.c src/opl.c ../gen/genlib.c
-FRONT = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/hud.c src/input.c src/audio.c src/song.c src/midi.c src/mus.c src/genmidi.c src/opl.c ../gen/genlib.c
+FRONT = src/wad.c src/level.c src/engine.c src/render3d.c src/game.c src/img.c src/hud.c src/input.c src/audio.c src/song.c src/midi.c src/mus.c src/genmidi.c src/opl.c src/settings.c ../gen/genlib.c
 GENINC = -I../gen
 
 # X11 front end, when the OS-shipped Xlib headers are present.

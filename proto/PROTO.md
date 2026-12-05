@@ -1738,6 +1738,105 @@ convicted.
   it could build, including a full converted song; it does
   not cover the actual bytes of DOOM2.WAD.
 
+## Settings: DoomInfinite.ini (Dec 4, 2026, late night)
+
+JD's direction, from the audio hunt itself: the debug flag
+should not need an environment variable he has to set in a
+console. Settings like it live in an INI file beside the
+exe, edited as plain text. So the game grew a settings
+module (src/settings.c, src/settings.h): a small hand-written
+parser, pure C, no dependencies, that reads `DoomInfinite.ini`
+once at startup in the interactive front ends.
+
+The keys, each optional, each defaulting to the shipped
+behavior:
+
+| key | default | effect |
+|---|---|---|
+| `audio_debug` | 0 | the sound module's stderr diagnostics (audio.h) |
+| `seed` | 1337 | the endless-mode seed of a no-argument (double-click) launch |
+| `renderer` | 3d | the starting view: `3d` or `raycast` |
+| `mute` | 0 | start muted; M still toggles in game |
+| `wad` | (scan) | a WAD path used as written, in place of the double-click folder scan |
+| `record` | (none) | write a tick-indexed input record of the session |
+
+Format: one `key = value` per line, `#` and `;` comment
+lines, whitespace tolerated, key names and the renderer
+value case-insensitive, booleans as 0/1, on/off, true/false
+or yes/no. Unknown keys are ignored; a line that cannot be
+understood is skipped. When the diagnostics are on, the
+module names the lines and keys it stepped over, on stderr;
+when off, it is silent.
+
+The rules that keep it honest:
+
+- **Latched once, at startup.** The front ends load the file
+  before the window opens and before the first tick, and
+  nothing reads it again. The sim never sees it: the
+  settings latch the way input latches, once, at a boundary.
+- **Precedence: command line, then INI, then default.**
+  --seed, --raycast/--3d, --record and the positional WAD
+  all win over the file, key by key. The one exception is
+  `audio_debug`: the older DOOM_AUDIO_DEBUG environment
+  variable, when present at all, still forces the
+  diagnostics on over the file, so the Sunday audio protocol
+  (run with DOOM_AUDIO_DEBUG=1) works exactly as written in
+  the audio fix round above. The INI makes the variable
+  unnecessary, not unheard.
+- **Headless never loads it.** The headless driver does not
+  link the parser's caller at all: a stray INI in a folder
+  cannot reach a solve, a test or a replay. Proven below,
+  not just claimed.
+- **There is no `replay` key.** Replay is a headless driver
+  mode, and headless ignores this file by design; an INI key
+  for it would be a knob connected to nothing. `record`
+  ships because the Win32 front end has the matching
+  --record, and the INI fits its design exactly.
+- **The X11 front end takes only `renderer`.** It has no
+  sound to mute or debug, no double-click mode to seed, and
+  no record; the other keys are read and quietly unused
+  there, and the file's header in play/ says which keys do
+  what where it matters (the Win32 front end is the play
+  target).
+
+A documented sample ships in play/DoomInfinite.ini with
+every key commented out, verified to parse to the exact
+defaults: the play folder's behavior is unchanged by its
+presence.
+
+### Gates, re-run after this round
+
+- All four headless batteries (solve 1337 by 5, solve
+  424242 by 10, looptest, combattest) plus both inputtest
+  seeds, two runs each: byte-identical across runs and
+  byte-identical to the pre-round baselines captured before
+  any edit.
+- Audio on/off identity: `--audiotest` stdout equals
+  `--solve` stdout byte for byte, with Freedoom (SMF) and
+  with the realistic converted MUS WAD, debug flag off and
+  on (the debug transcript goes to stderr only).
+- Stray-INI immunity: with a DoomInfinite.ini carrying
+  aggressive values (debug on, seed 999999, raycast, mute,
+  a nonexistent WAD, a record path) sitting in the working
+  directory, the headless solve is byte-identical to the
+  baseline. The file was removed after the check.
+- The parser itself: exercised directly against full,
+  partial, malformed and absent files, the directory-first
+  lookup, and the shipped sample (a verified no-op).
+- The exe imports only KERNEL32, USER32, GDI32, WINMM and
+  msvcrt, unchanged.
+
+### Honest limits
+
+- The Win32 front end's settings paths (an INI WAD actually
+  loading, a muted start, a record written from the INI) are
+  verified by construction and by the parser tests, not by a
+  native run: the bench cannot run the Windows build (its
+  Wine is broken), so JD's next double-click is their first
+  native check, the same standing limit as the audio rounds.
+  The console names the settings file it read, so a wrong
+  file is visible at a glance.
+
 ## Layout
 
 ```

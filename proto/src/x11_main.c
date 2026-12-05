@@ -35,6 +35,12 @@
      doom_x11 <wad> <level> [--3d|--raycast] [--test N]
      doom_x11 <wad> --seed N [--3d|--raycast] [--test N]
 
+   SETTINGS: a DoomInfinite.ini beside the executable (see
+   settings.h) is read once at startup; of its keys, only
+   the starting renderer reaches this front end (it has no
+   sound to mute or debug, no double-click mode to seed,
+   and no record), and the command line wins over it.
+
    Controls: W/S or Up/Down walk, A/D strafe, Left/Right or
    Q/E turn, Space or F fire, Shift run, Esc quit.
 
@@ -64,6 +70,7 @@
 #include "img.h"
 #include "hud.h"
 #include "input.h"
+#include "settings.h"
 #include "build_stamp.h"
 
 #ifndef M_PI
@@ -255,6 +262,30 @@ int main(int argc, char **argv)
     int i;
     char *fargv[64];
     int fargc = 0;
+    settings_t settings;
+    char dir[SETTINGS_PATH_MAX];
+
+    /* Settings latch first (see settings.h): only the
+       starting renderer reaches this front end, and the
+       command line wins over it. The directory tried first
+       is the one the executable was invoked from. */
+    settings_defaults(&settings);
+    {
+        const char *slash;
+        size_t n = 0;
+        dir[0] = 0;
+        slash = strrchr(argv[0], '/');
+        if (slash) {
+            n = (size_t)(slash - argv[0]) + 1;
+            if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+            memcpy(dir, argv[0], n);
+            dir[n] = 0;
+        }
+    }
+    if (settings_load(&settings, dir))
+        printf("doom_x11: settings from %s\n", settings.source);
+    if (settings.renderer == SETTINGS_RENDERER_3D) g_use3d = 1;
+    if (settings.renderer == SETTINGS_RENDERER_RAYCAST) g_use3d = 0;
 
     /* renderer flags are stripped wherever they appear */
     for (i = 0; i < argc && fargc < 64; i++) {

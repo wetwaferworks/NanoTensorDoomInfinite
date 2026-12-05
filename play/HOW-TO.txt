@@ -37,6 +37,16 @@ are the ones you hear. The sound runs on its own thread
 and can never slow the game down; if your machine has no
 audio output, the game simply runs silent.
 
+Settings live in DoomInfinite.ini, in this same folder:
+the starting seed, the renderer, starting muted, an
+explicit WAD path, an input record path, and a debug
+switch that makes the console narrate what the sound
+module finds in the WAD (the tool for hunting sound
+problems). Every key ships commented out, so the file
+changes nothing until you edit it, and the file itself
+explains each key. The game reads it once, at startup;
+command line options win over it.
+
 Get the blue keycard, push into the locked door to open
 it, and stand on the teleporter pad for the next level:
 a low platform with the swirling gate pattern, not a
