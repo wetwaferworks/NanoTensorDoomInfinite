@@ -28,8 +28,8 @@
    (mouse look, yaw and pitch both, is the Win32 front end).
 
    THE STATUS BAR is Doom's own, from the WAD's ST* lumps
-   (hud.c), and carries the build stamp: game, renderer, sim
-   rate, build.
+   (hud.c); the build stamp rides at the top of the screen:
+   game, renderer, sim rate, build.
 
    Usage:
      doom_x11 <wad> <level> [--3d|--raycast] [--test N]
@@ -282,8 +282,12 @@ int main(int argc, char **argv)
             dir[n] = 0;
         }
     }
-    if (settings_load(&settings, dir))
+    if (settings_load(&settings, dir)) {
+        if (settings.created)
+            printf("doom_x11: no settings file; wrote the defaults to %s\n",
+                   settings.source);
         printf("doom_x11: settings from %s\n", settings.source);
+    }
     if (settings.renderer == SETTINGS_RENDERER_3D) g_use3d = 1;
     if (settings.renderer == SETTINGS_RENDERER_RAYCAST) g_use3d = 0;
 

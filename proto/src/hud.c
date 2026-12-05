@@ -153,38 +153,90 @@ int hud_bar_height(const hud_art_t *art)
     return (art && art->ok) ? 64 : 26;
 }
 
-/* One tall red number, right-aligned so its last digit ends
-   at right_x. With percent != 0 the percent sign follows the
-   digits, ending at right_x. Digits are the WAD's 13x16
-   STTNUM pics at 2x: 26 px each, 28 px advance. */
+/* One tall red number, right-aligned so its ink ends at
+   right_x (framebuffer pixels). With percent != 0 the
+   percent sign follows the digits, its own ink ending at
+   right_x. All metrics come from the loaded pics, never
+   from constants: a digit cell is the STTNUM pic's width,
+   and the advance is the cell plus a one-unit gap, which
+   is the spacing the classic bar's wells are built around
+   (see hud_draw_bar for the measured geometry). */
 static void draw_tall(image *fb, const wadfile *wad,
                       const hud_art_t *art, int value,
                       int right_x, int y, int percent)
 {
     char buf[16];
     int n, i, end = right_x;
+    int dw = art->digit[0].w, adv = (dw + 1) * 2;
     if (value < 0) value = 0;
     snprintf(buf, sizeof(buf), "%d", value);
     n = (int)strlen(buf);
     if (percent && art->has_prcnt) {
-        fb_pic(fb, wad, &art->prcnt, right_x - 26, y, 2);
-        end = right_x - 30;
+        fb_pic(fb, wad, &art->prcnt, right_x - art->prcnt.w * 2, y, 2);
+        end = right_x - adv;
     }
     for (i = n - 1; i >= 0; i--) {
         int d = buf[i] - '0';
-        end -= 26;
+        end -= dw * 2;
         if (d >= 0 && d <= 9 && art->has_digit[d])
             fb_pic(fb, wad, &art->digit[d], end, y, 2);
         end -= 2;
     }
 }
 
+/* The debug strip, shared by both HUD forms and always at
+   the TOP of the screen (JD's order, Dec 4, 2026, late):
+   the build stamp at the top left, level and deaths at the
+   top right, each with a one-pixel dark shadow so it stays
+   readable over bright walls. Nothing debug-related is
+   drawn at the bottom of the screen anymore. */
+static void hud_draw_debug(image *fb, const game_t *g,
+                           const char *stamp)
+{
+    char buf[40];
+    int W = fb->w;
+    if (stamp) {
+        fb_text_s(fb, 7, 6, stamp, 1, 16, 16, 16);
+        fb_text_s(fb, 6, 5, stamp, 1, 200, 198, 188);
+    }
+    snprintf(buf, sizeof(buf), "LV %d", g->level_no);
+    fb_text_s(fb, W - 5 - 5 * (int)strlen(buf), 6, buf, 1, 16, 16, 16);
+    fb_text_s(fb, W - 6 - 5 * (int)strlen(buf), 5, buf, 1, 200, 198, 188);
+    snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
+    fb_text_s(fb, W - 5 - 5 * (int)strlen(buf), 15, buf, 1, 16, 16, 16);
+    fb_text_s(fb, W - 6 - 5 * (int)strlen(buf), 14, buf, 1, 200, 198, 188);
+}
+
 /* The status bar: STBAR across the bottom at 2x (the classic
    bar is 320x32 at 320x200; our frame is 640x400), the face
-   in the center, tall red AMMO at the left, HEALTH and
-   ARMOR flanking the face and the right edge, the key icon
-   when held, level and deaths in small print, and the build
-   stamp along the bar's bottom edge. */
+   in its recess, and the tall red numbers in the wells the
+   bar art was drawn around.
+ *
+ * The placement is DERIVED, not eyeballed (measured from
+ * Freedoom's STBAR with a bench probe, Dec 4, 2026; the
+ * classic layout Freedoom's art mirrors). In the bar's own
+ * 320x32 space, the panel interiors are:
+ *   AMMO well    x 1..44    (divider at 45)
+ *   HEALTH well  x 46..104  (divider at 105)
+ *   FRAGS panel  x 106..140 (the face recess frame at 141)
+ *   face recess  x 145..174 (frame dividers 141..144, 175..177)
+ *   ARMOR well   x 178..235 (divider at 236)
+ *   key column   x 237..247 (the arms grid follows)
+ * The labels baked into the art sit under their wells (AMMO
+ * at x 8..35, HEALTH at 55..91, FRAGS at 109..138), and the
+ * number row is y 3..18, above the label strip: the classic
+ * ST_AMMOY/ST_HEALTHY/ST_ARMORY all sit 3 px below the bar's
+ * top edge. So, in the frame's 640 space (everything x2):
+ *   AMMO    digits end at x 88   (the well's right edge)
+ *   HEALTH  percent ends at x 208, digits one advance left
+ *   ARMOR   percent ends at x 470, digits one advance left
+ *   numbers all at bar top + 6
+ * The face hangs on the classic anchor (143, bar top) by
+ * its own patch offsets: a pic is placed so the point its
+ * leftoffset/topoffset names lands on the anchor, which for
+ * Freedoom's STFST (offsets -5,-2) puts the 24 px face at
+ * x 148..171, centered in the recess (145..174). The key
+ * icon takes the classic blue-key slot (239, 3). */
 static void hud_draw_bar(image *fb, const game_t *g,
                          const wadfile *wad, const hud_art_t *art,
                          int grimace, unsigned long anim,
@@ -194,7 +246,6 @@ static void hud_draw_bar(image *fb, const game_t *g,
     int top = H - 64;
     int band, phase, dir;
     const doom_pic *face = NULL;
-    char buf[40];
     int x;
 
     /* bar background, tiled if the frame is wider than 640 */
@@ -207,7 +258,8 @@ static void hud_draw_bar(image *fb, const game_t *g,
        phase at 30 fps), and the grimace while a recent hit
        is still fresh. The direction a hit came FROM is not
        shown: the game reports damage without a direction,
-       and inventing one would be a lie in the HUD. */
+       and inventing one would be a lie in the HUD. Placed
+       by patch offsets on the classic anchor, above. */
     band = g->health >= 80 ? 0 : g->health >= 60 ? 1 :
            g->health >= 40 ? 2 : g->health >= 20 ? 3 : 4;
     phase = (int)((anim / 6) % 4);
@@ -218,36 +270,32 @@ static void hud_draw_bar(image *fb, const game_t *g,
         face = &art->face[band][dir];
     else if (art->has_face[band][0])
         face = &art->face[band][0];
-    if (face) fb_pic(fb, wad, face, W / 2 - 24, top + 3, 2);
+    if (face)
+        fb_pic(fb, wad, face, (143 - face->leftoffset) * 2,
+               top + (0 - face->topoffset) * 2, 2);
 
-    /* tall red numbers: AMMO left, HEALTH left of the face,
-       ARMOR at the right (the classic field order) */
-    draw_tall(fb, wad, art, g->ammo, 150, top + 14, 0);
-    draw_tall(fb, wad, art, g->health, 288, top + 14, 1);
-    draw_tall(fb, wad, art, g->armor, W - 8, top + 14, 1);
+    /* tall red numbers in their wells: AMMO left, HEALTH
+       left of the face, ARMOR right of the face (the
+       classic field order) */
+    draw_tall(fb, wad, art, g->ammo, 88, top + 6, 0);
+    draw_tall(fb, wad, art, g->health, 208, top + 6, 1);
+    draw_tall(fb, wad, art, g->armor, 470, top + 6, 1);
 
-    /* the key, in the panel right of the face, when held */
+    /* the key, in the key column right of the armor well,
+       when held: the classic blue-key slot */
     if (g->has_key && art->has_keyicon)
-        fb_pic(fb, wad, &art->keyicon, 428, top + 8, 2);
+        fb_pic(fb, wad, &art->keyicon, 478, top + 6, 2);
 
-    /* small print: level and deaths */
-    snprintf(buf, sizeof(buf), "LV %d", g->level_no);
-    fb_text_s(fb, 428, top + 26, buf, 1, 170, 170, 170);
-    snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
-    fb_text_s(fb, 428, top + 36, buf, 1, 170, 170, 170);
-
-    /* the build stamp, along the bar's bottom edge */
-    if (stamp) {
-        fb_text_s(fb, 7, H - 8, stamp, 1, 16, 16, 16);
-        fb_text_s(fb, 6, H - 9, stamp, 1, 165, 160, 148);
-    }
+    /* level, deaths and the build stamp: the debug strip,
+       at the top of the screen */
+    hud_draw_debug(fb, g, stamp);
 }
 
-/* The fallback bar (a WAD with no ST* art): two rows in a
-   26 px strip, as the HUD was before the status bar. Row 1:
-   health bar and number, ammo, armor, key. Row 2: level and
-   deaths. The build stamp goes to the screen's top-left
-   corner instead. */
+/* The fallback bar (a WAD with no ST* art): one row of
+   vitals in a 26 px strip (health bar and number, ammo,
+   armor, key). Level, deaths and the build stamp live in
+   the shared debug strip at the top of the screen, as in
+   the status bar form. */
 static void hud_draw_fallback(image *fb, const game_t *g,
                               const char *stamp)
 {
@@ -257,39 +305,32 @@ static void hud_draw_fallback(image *fb, const game_t *g,
     /* bar background */
     fb_rect(fb, 0, H - 26, W, 26, 12, 12, 16);
     /* health bar: 100 px wide at full health */
-    fb_rect(fb, 8, H - 24, 104, 10, 60, 60, 60);
+    fb_rect(fb, 8, H - 18, 104, 10, 60, 60, 60);
     if (g->health > 50)      { hr = 70;  hg = 200; hb = 70; }
     else if (g->health > 25) { hr = 220; hg = 200; hb = 60; }
     else                     { hr = 220; hg = 60;  hb = 50; }
     if (g->health > 0)
-        fb_rect(fb, 10, H - 22, g->health, 6, hr, hg, hb);
+        fb_rect(fb, 10, H - 16, g->health, 6, hr, hg, hb);
     snprintf(buf, sizeof(buf), "HP %d", g->health);
-    fb_text(fb, 120, H - 24, buf, 230, 230, 230);
+    fb_text(fb, 120, H - 18, buf, 230, 230, 230);
     /* ammo and armor (Phase C) */
     snprintf(buf, sizeof(buf), "AMMO %d", g->ammo);
-    fb_text(fb, 196, H - 24, buf, 230, 230, 230);
+    fb_text(fb, 196, H - 18, buf, 230, 230, 230);
     snprintf(buf, sizeof(buf), "ARM %d", g->armor);
-    fb_text(fb, 288, H - 24, buf, 230, 230, 230);
+    fb_text(fb, 288, H - 18, buf, 230, 230, 230);
     /* key indicator: filled gold box with the key, hollow without */
-    fb_text(fb, 364, H - 24, "KEY", 230, 230, 230);
+    fb_text(fb, 364, H - 18, "KEY", 230, 230, 230);
     if (g->has_key)
-        fb_rect(fb, 396, H - 24, 10, 10, 240, 200, 60);
+        fb_rect(fb, 396, H - 18, 10, 10, 240, 200, 60);
     else {
-        fb_rect(fb, 396, H - 24, 10, 1, 120, 120, 120);
-        fb_rect(fb, 396, H - 15, 10, 1, 120, 120, 120);
-        fb_rect(fb, 396, H - 24, 1, 10, 120, 120, 120);
-        fb_rect(fb, 405, H - 24, 1, 10, 120, 120, 120);
+        fb_rect(fb, 396, H - 18, 10, 1, 120, 120, 120);
+        fb_rect(fb, 396, H - 9, 10, 1, 120, 120, 120);
+        fb_rect(fb, 396, H - 18, 1, 10, 120, 120, 120);
+        fb_rect(fb, 405, H - 18, 1, 10, 120, 120, 120);
     }
-    /* level and deaths */
-    snprintf(buf, sizeof(buf), "LV %d", g->level_no);
-    fb_text(fb, 8, H - 12, buf, 230, 230, 230);
-    snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
-    fb_text(fb, 120, H - 12, buf, 230, 230, 230);
-    /* the build stamp, top-left corner */
-    if (stamp) {
-        fb_text_s(fb, 7, 6, stamp, 1, 16, 16, 16);
-        fb_text_s(fb, 6, 5, stamp, 1, 200, 198, 188);
-    }
+    /* the debug strip: stamp top left, level and deaths
+       top right */
+    hud_draw_debug(fb, g, stamp);
 }
 
 void hud_draw(image *fb, const game_t *g, const wadfile *wad,

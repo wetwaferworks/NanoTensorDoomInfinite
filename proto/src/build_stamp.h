@@ -1,5 +1,5 @@
 /* build_stamp.h: the build identification the interactive
-   front ends draw into the status bar (JD's version
+   front ends draw at the top of the screen (JD's version
    discipline, in-game: any screenshot or video names its
    own build). Presentation only; the headless front ends
    never read it, so it cannot reach the event log.

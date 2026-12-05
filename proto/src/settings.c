@@ -25,6 +25,76 @@ static void note(const char *fmt, const char *arg, long num)
     g_note_count++;
 }
 
+/* The default DoomInfinite.ini, byte for byte the sample
+   that ships in play/: the text settings_ensure_file
+   writes beside the executable on a first run. Keep the
+   two in step; the round that introduced the generation
+   verified them identical by diff. */
+static const char DEFAULT_INI_TEXT[] =
+    "# DoomInfinite.ini: settings for NanoTensor Doom: Infinite.\n"
+    "#\n"
+    "# This file lives next to DoomInfinite.exe. The game reads it\n"
+    "# once, at startup, before the window opens; nothing re-reads\n"
+    "# it while you play.\n"
+    "#\n"
+    "# If no DoomInfinite.ini exists when the game starts, the\n"
+    "# game writes one itself: this exact text, every key at its\n"
+    "# default, beside the executable, and then reads it. It only\n"
+    "# ever writes the file when there is none; an existing file,\n"
+    "# even an empty one, is never overwritten. (If the write\n"
+    "# cannot be done, the game quietly plays on the defaults.) Every key is optional, and every key is\n"
+    "# commented out below, so the file as shipped changes nothing:\n"
+    "# the defaults are the game's shipped behavior. To change a\n"
+    "# setting, copy its line, remove the leading #, and edit the\n"
+    "# value. Lines starting with # or ; are comments. Where a\n"
+    "# command line option exists for the same thing, the command\n"
+    "# line wins over this file.\n"
+    "#\n"
+    "# The headless test driver ignores this file completely, by\n"
+    "# design: test runs are the same with or without it.\n"
+    "\n"
+    "# audio_debug: the sound module's diagnostics. With this on,\n"
+    "# the console behind the game narrates what the sound module\n"
+    "# finds in the WAD (the instrument bank, the effect samples)\n"
+    "# and, for every level, which music lump it tried and how the\n"
+    "# parse went. This is the switch for hunting sound problems;\n"
+    "# it used to need the DOOM_AUDIO_DEBUG environment variable,\n"
+    "# which still works and, when set, wins over this key.\n"
+    "#audio_debug = 0\n"
+    "\n"
+    "# seed: the endless-mode seed for a double-click launch (the\n"
+    "# --seed command line wins when one is given). Same seed,\n"
+    "# same endless chain of levels, every time.\n"
+    "#seed = 1337\n"
+    "\n"
+    "# renderer: the view the game starts in. 3d is the true-3D\n"
+    "# view; raycast is the older DDA raycaster (the --raycast\n"
+    "# command line wins when given). Either way, a level the 3D\n"
+    "# view cannot serve falls back to the raycaster for that\n"
+    "# level, as always.\n"
+    "#renderer = 3d\n"
+    "\n"
+    "# mute: start with the sound muted. M in the game mutes and\n"
+    "# unmutes either way.\n"
+    "#mute = 0\n"
+    "\n"
+    "# wad: a WAD file to load instead of the folder scan\n"
+    "# (double-click launches only; a WAD named on the command\n"
+    "# line wins). The path is used exactly as written, so a bare\n"
+    "# filename means \"the folder the game was launched from\".\n"
+    "# The scan it replaces is: DOOM2.WAD, doom2.wad, DOOM.WAD,\n"
+    "# doom.wad, freedoom2.wad, assets\\freedoom2.wad.\n"
+    "#wad =\n"
+    "\n"
+    "# record: write a tick-indexed input record of the session\n"
+    "# to this path, the same record the --record command line\n"
+    "# writes (which wins when given). A record replays tick for\n"
+    "# tick through the headless driver's --replay mode. There is\n"
+    "# no replay key here on purpose: replay is a headless mode,\n"
+    "# and headless ignores this file.\n"
+    "#record =\n"
+    ;
+
 static int ci_equal(const char *a, const char *b)
 {
     while (*a && *b) {
@@ -136,6 +206,22 @@ void settings_defaults(settings_t *s)
     s->renderer = SETTINGS_RENDERER_UNSET;
 }
 
+/* Write the default settings file at `path`, creating it
+   exclusively: the "x" mode makes the open fail when the
+   file already exists, so an existing file (even an empty
+   one) can never be overwritten by a first run. Returns 1
+   when the file was written whole. Any failure is silent
+   by design: the caller proceeds on the defaults. */
+static int settings_write_default(const char *path)
+{
+    FILE *fp = fopen(path, "wx");
+    int ok;
+    if (!fp) return 0;
+    ok = fputs(DEFAULT_INI_TEXT, fp) != EOF;
+    if (fclose(fp) != 0) ok = 0;
+    return ok;
+}
+
 int settings_load(settings_t *s, const char *dir)
 {
     char path[SETTINGS_PATH_MAX + 32];
@@ -153,7 +239,28 @@ int settings_load(settings_t *s, const char *dir)
         snprintf(path, sizeof(path), "DoomInfinite.ini");
         fp = fopen(path, "r");
     }
-    if (!fp) return 0;
+    if (!fp) {
+        /* First run (JD's direction): no settings file
+           anywhere the loader looks, so the game writes
+           one itself, beside the executable when a
+           directory was given, holding every key at its
+           default, and then reads it like any other file.
+           A failed write changes nothing: defaults. */
+        char target[SETTINGS_PATH_MAX + 32];
+        if (dir && dir[0])
+            snprintf(target, sizeof(target), "%sDoomInfinite.ini", dir);
+        else
+            snprintf(target, sizeof(target), "DoomInfinite.ini");
+        if (settings_write_default(target)) {
+            fp = fopen(target, "r");
+            if (fp) {
+                strncpy(path, target, sizeof(path) - 1);
+                path[sizeof(path) - 1] = 0;
+                s->created = 1;
+            }
+        }
+        if (!fp) return 0;
+    }
     strncpy(s->source, path, SETTINGS_PATH_MAX - 1);
     s->source[SETTINGS_PATH_MAX - 1] = 0;
 

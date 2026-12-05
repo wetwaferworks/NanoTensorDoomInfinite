@@ -17,7 +17,22 @@
  *     boundary, and the game runs on the latched values.
  *   - No file, no change: with no DoomInfinite.ini present,
  *     every value below is exactly the behavior the game
- *     shipped with before this module existed.
+ *     shipped with before this module existed. (Present,
+ *     since the first-run rule below, means the game starts
+ *     once and writes the file itself; that first start
+ *     still runs on the whole defaults, because the file it
+ *     writes holds nothing but defaults in comments.)
+ *   - First run (JD's direction): when no DoomInfinite.ini
+ *     exists anywhere the loader looks, the loader writes
+ *     one, beside the executable when a directory is given:
+ *     the shipped sample's exact text, every key commented
+ *     at its default, and then reads it. The write is
+ *     create-exclusive: an existing file, even an empty
+ *     one, is never overwritten, and a failed write is
+ *     silent (the game proceeds on the defaults). The
+ *     front ends note the creation on the console the same
+ *     way they note reading a settings file, and
+ *     s->created says it happened.
  *   - The headless driver never loads settings at all. A
  *     stray INI in a folder cannot reach a solve, a test or
  *     a replay: those runs are byte-identical with or without
@@ -75,6 +90,8 @@ typedef struct {
     char wad[SETTINGS_PATH_MAX];  /* "" = the folder scan */
     char record[SETTINGS_PATH_MAX]; /* "" = no record */
     char source[SETTINGS_PATH_MAX]; /* the file read, "" = none */
+    int created;                  /* 1 when this load wrote the
+                                     file first (a first run) */
 } settings_t;
 
 /* Fill `s` with the built-in defaults: the shipped behavior. */
@@ -85,7 +102,11 @@ void settings_defaults(settings_t *s);
    working directory's DoomInfinite.ini. Values found override
    the defaults in `s`. Returns 1 when a file was found and
    read (s->source names it), 0 when no file exists anywhere
-   it looked, in which case `s` keeps the defaults whole. */
+   it looked, in which case `s` keeps the defaults whole.
+   When no file exists, a first run writes the default file
+   first (see the rules in the header) and then reads it, so
+   a return of 1 with s->created set is the first-run case;
+   0 then means the write could not be done either. */
 int settings_load(settings_t *s, const char *dir);
 
 #endif

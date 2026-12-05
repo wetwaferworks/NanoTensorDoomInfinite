@@ -1787,6 +1787,21 @@ The rules that keep it honest:
   link the parser's caller at all: a stray INI in a folder
   cannot reach a solve, a test or a replay. Proven below,
   not just claimed.
+- **First run: the game writes the file itself** (added
+  later the same night, JD's direction, from the classic
+  Windows INI behavior he remembers). When no
+  DoomInfinite.ini exists anywhere the loader looks, the
+  loader writes one, beside the executable when a directory
+  is given: the shipped sample's exact text, embedded in
+  settings.c, every key commented at its default, and then
+  reads it. The write is create-exclusive, so an existing
+  file, even an empty one, is never overwritten; a failed
+  write is silent and the game proceeds on the defaults.
+  The console notes the creation the way it notes a read
+  ("no settings file; wrote the defaults to ..."), and
+  settings_t.created carries the fact. Headless never
+  creates one either: the loader is its only caller, and
+  headless does not call it.
 - **There is no `replay` key.** Replay is a headless driver
   mode, and headless ignores this file by design; an INI key
   for it would be a knob connected to nothing. `record`
@@ -1802,7 +1817,10 @@ The rules that keep it honest:
 A documented sample ships in play/DoomInfinite.ini with
 every key commented out, verified to parse to the exact
 defaults: the play folder's behavior is unchanged by its
-presence.
+presence. The sample's header also states the first-run
+rule above; the file the game generates for itself is that
+sample, byte for byte (verified by diff when the
+generation landed, in the status bar round below).
 
 ### Gates, re-run after this round
 
@@ -1836,6 +1854,154 @@ presence.
   native check, the same standing limit as the audio rounds.
   The console names the settings file it read, so a wrong
   file is visible at a glance.
+
+## Status bar geometry, the top debug strip, and the self-written INI (Dec 4, 2026, late night)
+
+JD's second native playtest of the night (his own
+DOOM2.WAD, the audio fix build) found the status bar's
+numbers standing in each other's seats. His screenshot,
+with health 100, ammo 48, armor 0 and the key held, showed
+it exactly: the ammo number sat where the health number
+belongs, the two ran together, health's percent sign
+crowded the face box, the armor percent hung at the bar's
+right edge in the ammunition-list zone, the key icon stood
+inside the armor panel, and the build stamp scribbled
+across the AMMO label at the bar's bottom left. His orders
+with the screenshot: put the numbers in their right spots,
+and move LV 1, DEATHS 0 and the rest of the debug
+information to the top of the screen, level and deaths in
+the top right corner, where it is easier to read.
+
+### What was wrong, geometrically
+
+The old placements were constants chosen by eye: ammo
+ending at frame x 150, health at 288, armor at the frame's
+right edge (W - 8), all 14 px below the bar's top (7 in the
+bar's own space, where the number row belongs at 3), the
+face at the frame's center, the key icon and the LV/DEATHS
+small print both inside the armor well, and the stamp along
+the bar's bottom edge over the AMMO label. Almost every
+constant was wrong in the same direction: too far right
+and too low.
+
+### The derivation
+
+Positions were derived from the WAD's own art, not from
+the old constants and not from memory: a bench probe
+decoded Freedoom's STBAR and the ST* glyph pics with the
+project's own WAD reader and measured them.
+
+- STBAR's panel interiors (320x32 space, from the divider
+  columns and the dark wells at the number band): AMMO
+  well x 1..44 (divider at 45), HEALTH well x 46..104
+  (divider at 105), FRAGS panel x 106..140, face recess
+  x 145..174 (frame dividers 141..144 and 175..177),
+  ARMOR well x 178..235 (divider at 236), key column
+  x 237..247, ammunition list x 274..315.
+- The labels baked into the art confirm the wells: AMMO
+  at x 8..35, HEALTH at 55..91, FRAGS at 109..138, each
+  centered under its own well.
+- Glyph metrics: STTNUM0..9 and STTPRCNT are 13x16 pics
+  with their ink filling the cell; STFST00 is 24x29 with
+  patch offsets (-5,-2); STKEYS0 is 7x5.
+- The number row: the wells' number band and the classic
+  anchors agree on y 3 in bar space (the tall-number row
+  of the classic layout sits 3 px below the bar's top).
+
+The layout the code now draws (frame space, 640x400, the
+bar at 2x across the bottom):
+
+- AMMO: digits right-aligned ending at x 88, the ammo
+  well's right edge. A full 3-digit count spans the well.
+- HEALTH: the percent sign ends at x 208, the health
+  well's right edge; the digits end one advance to its
+  left. 100% spans x 98..208, inside the well (92..208),
+  clear of the face recess (290..348).
+- ARMOR: the percent sign ends at x 470, the armor well's
+  right edge; digits one advance left, on the same
+  baseline as every other number (bar top + 6, the y 3
+  row at 2x).
+- draw_tall takes its metrics from the loaded pics (cell
+  = the STTNUM pic's width, advance = cell + 1 unit), so a
+  WAD whose tall digits are a different width still lands
+  its numbers in the wells; nothing about 13 or 26 or 28
+  is hardcoded anymore.
+- The face hangs on the classic anchor (143, bar top) by
+  its own patch offsets: the point the offsets name lands
+  on the anchor, which puts Freedoom's 24 px face at
+  x 296..342, centered in its recess. The grimace pic is
+  placed by its own offsets the same way.
+- The key icon takes the classic blue-key slot in the key
+  column: (239, 3) in bar space, (478, bar top + 6) in
+  frame space, when the key is held.
+
+### The debug strip, relocated
+
+Per JD's order, the build stamp and the LV/DEATHS
+readouts moved from the bottom of the screen to the top:
+the stamp at the top left, LV n and DEATHS n right-aligned
+at the top right, both in the small built-in font with a
+one-pixel dark shadow so they read over bright walls. One
+shared helper (hud_draw_debug) draws the strip for both
+HUD forms, so the status bar and the no-art fallback agree
+exactly. Nothing debug-related remains at the bottom of
+the screen; the fallback's bottom strip is back to one row
+of vitals (health, ammo, armor, key), vertically centered
+in its 26 px.
+
+### The self-written INI
+
+The same round carries JD's follow-up to the settings
+work: the game now generates DoomInfinite.ini on a first
+run (the rules are stated in the Settings section above
+and in the sample's own header). Bench proof, through the
+X11 front end, which shares the loader: a first run in an
+empty folder wrote the file and noted it on the console,
+and the written file is byte-identical to the shipped
+sample in play/ (diff clean); a second run read an
+existing file with a real setting in it and left every
+byte untouched; an existing empty file was likewise left
+untouched; when the executable's folder already held the
+file, it was read from there and nothing was written to
+the working directory; and the headless driver, run in an
+empty folder, created no file, and run beside a stray INI
+with aggressive values still solved byte-identically (the
+immunity proof, re-run with the generation in place).
+
+### Gates, re-run after this round
+
+- Solve 1337 by 5, solve 424242 by 10, looptest,
+  combattest, both inputtest seeds and the audiotest
+  identity, two runs each: byte-identical across runs and
+  byte-identical to the pre-round baselines captured
+  before any edit. Presentation only, as ordered: the
+  sim, the tick stream and the event logs never saw a
+  changed byte.
+- The statictest passes under both renderers, and the 11
+  scripted fixture frames re-render byte-identical (they
+  carry no HUD; the view itself is untouched).
+- Before and after frames of the same scene (level 1
+  start, JD's screenshot state) were captured under both
+  renderers at the internal 640x400 and verified again
+  upscaled 3x the way the Win32 front end presents them:
+  every number in its well, every label clear, the debug
+  strip at the top. The after frames ship with the build.
+- The exe imports only KERNEL32, USER32, GDI32, WINMM and
+  msvcrt, unchanged.
+
+### Honest limits
+
+- The geometry was derived from Freedoom's STBAR, the
+  shippable art, whose layout mirrors the classic bar the
+  numbers were designed for. DOOM2.WAD's own STBAR shares
+  that layout (it is the original the mirror copies), and
+  draw_tall reads the glyph widths from whichever WAD is
+  loaded, but the native side-by-side with JD's WAD is,
+  as ever, his next playtest; the bench cannot run the
+  Windows build.
+- The fallback bar's single vitals row is a judgment call
+  within JD's order (the strip keeps its 26 px height, so
+  the weapon's rest height is unchanged).
 
 ## Layout
 

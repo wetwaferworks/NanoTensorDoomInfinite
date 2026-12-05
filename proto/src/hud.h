@@ -7,17 +7,23 @@
  * the tall red digits, the percent sign, the key icon and
  * the hero's face all come from the WAD's ST* lumps (STBAR,
  * STTNUM, STTPRCNT, STKEYS, STFST and friends; Freedoom
- * ships the full set). The face sits in the center: it
- * bloodies through five health bands as health falls,
- * glances left and right on a fixed cycle, and grimaces
- * (STFKILL0) just after the player takes damage. Big red
- * numerals for AMMO, HEALTH and ARMOR, the key icon when
- * the key is held, small print for level and deaths, and
- * the build stamp along the bar's bottom edge.
+ * ships the full set). The face sits in its recess in the
+ * center: it bloodies through five health bands as health
+ * falls, glances left and right on a fixed cycle, and
+ * grimaces (STFKILL0) just after the player takes damage.
+ * Big red numerals for AMMO, HEALTH and ARMOR stand in the
+ * wells the bar art was drawn around (the placement is
+ * derived from the STBAR lump's own panel geometry; see
+ * hud.c), and the key icon takes the classic key slot when
+ * the key is held. The debug readouts (the build stamp,
+ * level and deaths) live at the TOP of the screen, stamp
+ * at the left, level and deaths at the right: nothing
+ * debug-related is drawn at the bottom.
  *
  * The fallback (when a WAD carries no ST* art): the older
- * drawn bar, flat colors and the built-in glyph font, with
- * the build stamp in the screen's top-left corner instead.
+ * drawn bar, flat colors and the built-in glyph font, one
+ * row of vitals; the debug readouts sit at the top of the
+ * screen exactly as in the status bar form.
  *
  * Presentation only: the headless front ends never draw the
  * HUD, and nothing here reaches the event log. */

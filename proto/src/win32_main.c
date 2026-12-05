@@ -32,9 +32,10 @@
    treats it.
 
    THE STATUS BAR: the bottom strip is Doom's own status bar
-   drawn from the WAD's ST* lumps (hud.c), face and all, and
-   it carries the build stamp along its bottom edge: game,
-   renderer, sim rate, build. Any screenshot names its build.
+   drawn from the WAD's ST* lumps (hud.c), face and all. The
+   build stamp rides at the top of the screen with the level
+   and deaths readouts: game, renderer, sim rate, build. Any
+   screenshot names its build.
 
    Usage:
      doom_win.exe <wad> <level> [--3d|--raycast] [--test N]
@@ -716,8 +717,12 @@ int main(int argc, char **argv)
        over, key by key (see settings.h). */
     settings_defaults(&settings);
     exe_dir(dir, sizeof(dir));
-    if (settings_load(&settings, dir))
+    if (settings_load(&settings, dir)) {
+        if (settings.created)
+            printf("doom_win: no settings file; wrote the defaults to %s\n",
+                   settings.source);
         printf("doom_win: settings from %s\n", settings.source);
+    }
     if (settings.renderer == SETTINGS_RENDERER_3D) g_use3d = 1;
     if (settings.renderer == SETTINGS_RENDERER_RAYCAST) g_use3d = 0;
     audio_debug_preset(settings.audio_debug);
