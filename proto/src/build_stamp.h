@@ -12,6 +12,6 @@
 #ifndef BUILD_STAMP_H
 #define BUILD_STAMP_H
 
-#define BUILD_STAMP "FB981AF"
+#define BUILD_STAMP "F4BB4CA"
 
 #endif
