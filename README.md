@@ -96,6 +96,28 @@ tested, and code reviewed:
   game plays with it (see "Using your own Doom WAD"
   below). The headless battery is byte-identical to the
   Phase D build. Details in `proto/PROTO.md`.
+- **The 3D renderer is the game now, on a 256-tick loop**
+  (integration, December 4, 2026, night): the Phase E polygon
+  renderer is the default in both interactive front ends,
+  with the DDA raycaster kept selectable (`--raycast`) and
+  the full headless battery passing identically either way.
+  The loop runs the Timing Handshake pattern: input sampled
+  at the beginning and the end of the main loop and latched,
+  the sim at a fixed 256 ticks per second, rendering at
+  30 fps from the latest committed state. The exit is a
+  teleporter pad in Doom's own idiom (the tall sign is
+  retired) and fires only when the player stands on its
+  center; the HUD is Doom's classic status bar, face and
+  all, drawn from the WAD's ST* lumps, with a build stamp
+  naming the build in every screenshot. This round also
+  carries the flicker fix: the previous build's present path
+  could strobe (a black fill painted straight to the window
+  in an unthrottled loop); frames are now composed in a back
+  buffer and presented once, at 30 fps, and a new
+  `--statictest` regression check proves a static scene
+  renders byte-identically forever. Outcome equivalence
+  with the pre-integration build is gated and exact.
+  Details in `proto/PROTO.md`.
 - A **demo capture mode** films the solver playing whole
   levels in the real engine; the GIF at the top of this README
   is seed 1337, captured frame by frame from the headless

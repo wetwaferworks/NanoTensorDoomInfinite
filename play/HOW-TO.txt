@@ -11,20 +11,33 @@ bundled freedoom2.wad. The console names the WAD it
 loaded. (A Doom 1 DOOM.WAD works too; a few Doom II lumps
 are missing there and the game falls back where it must.)
 
-Controls: W/S walk, A/D strafe, Left/Right arrows or Q/E
-turn, Space or F fire the pistol, Shift run, Esc quit. Or
-click the game window to capture the mouse: move it to
-turn, hold the left button to fire, Esc quits and releases
-the mouse. The window can be resized or maximized freely;
-the mouse stays inside it while captured.
+The view is true 3D now. Controls: W/S walk, A/D strafe,
+Left/Right arrows or Q/E turn, Space or F fire the pistol,
+Shift run, Esc quit. Or click the game window to capture
+the mouse: move it to turn and to look up and down, hold
+the left button to fire, Esc quits and releases the mouse.
+The window can be resized or maximized freely; the mouse
+stays inside it while captured. (To play with the older
+raycaster view instead, run the exe from a console with
+--raycast.)
+
+The status bar at the bottom is Doom's own: the hero's
+face in the center (he bloodies as you are hurt and
+grimaces when a hit lands), big red numbers for health,
+armor and ammo, and your keycard when you hold it. The
+small line along the bar's bottom edge names the build:
+renderer, sim rate (256 ticks per second), and the build
+stamp, so any screenshot says which build it came from.
 
 Get the blue keycard, push into the locked door to open
-it, and step onto the exit for the next level: look for
-the green exit sign with the white arrow. Every level is
-generated and verified before you reach it, forever.
-Enemies hunt you now, and you can shoot back: three pistol
-hits drop one. Ammo boxes and green armor are on the
-floor; armor absorbs half of every hit it takes for you.
+it, and stand on the teleporter pad for the next level:
+a low platform with the swirling gate pattern, not a
+sign. The pad fires when you are standing on its center,
+not when you brush its edge. Every level is generated
+and verified before you reach it, forever. Enemies hunt
+you now, and you can shoot back: three pistol hits drop
+one. Ammo boxes and green armor are on the floor; armor
+absorbs half of every hit it takes for you.
 
 The exe is a single self-contained file built from the pure
 C source in this repository (Win32 API only, no third-party

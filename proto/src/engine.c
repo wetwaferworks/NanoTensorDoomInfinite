@@ -69,6 +69,40 @@ int scene_build(const wadfile *wad, const level *lv, scene_t *sc)
     if (flat_color(wad, ceil_names, sc->ceil_rgb) != 0) {
         sc->ceil_rgb[0] = 48; sc->ceil_rgb[1] = 44; sc->ceil_rgb[2] = 44;
     }
+    /* the exit pad's flat: Doom's teleporter GATE flats
+       first, FLAT14 after (same preference as render3d.c) */
+    {
+        static const char *exit_names[] = {
+            "GATE1", "GATE2", "GATE3", "GATE4", "FLAT14", NULL
+        };
+        int i;
+        for (i = 0; exit_names[i] && !sc->has_exit_flat; i++) {
+            int li = wad_find(wad, exit_names[i]);
+            int sz = 0;
+            const unsigned char *d;
+            if (li < 0) continue;
+            d = wad_lump(wad, li, &sz);
+            if (d && sz >= 64 * 64) {
+                memcpy(sc->exit_flat, d, 64 * 64);
+                sc->has_exit_flat = 1;
+            }
+        }
+        if (!sc->has_exit_flat) {
+            /* No teleporter flat in this WAD: synthesize a
+               plate in palette space (gray field, gray rim,
+               green center diamond, Doom palette ranges) so
+               the exit is never invisible. */
+            int u, v;
+            for (v = 0; v < 64; v++)
+                for (u = 0; u < 64; u++) {
+                    int border = u < 5 || u > 58 || v < 5 || v > 58;
+                    int diamond = abs(u - 32) + abs(v - 32) < 10;
+                    sc->exit_flat[v * 64 + u] = (unsigned char)
+                        (border ? 104 : diamond ? 121 : 100);
+                }
+            sc->has_exit_flat = 1;
+        }
+    }
     return 0;
 }
 
@@ -395,78 +429,75 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
        it: without a marker it reads as plain floor, and
        stepping onto it swaps the level with no visible cause,
        which players experience as a random teleport. The
-       marker is a green sign on a post at the exit cell's
-       center, over a bright pad strip on the floor line, drawn
-       in screen space with the same per-column depth test as
-       the sprites and in fixed RGB, so it reads the same under
-       any WAD palette. Presentation only: nothing here feeds
-       the game, and the exit trigger stays exactly where it
-       always was (game.c, stepping onto the cell). */
-    if (lv->has_exit) {
+       marker is a teleporter pad on the exit cell's floor,
+       Doom's own level-exit device: the WAD's GATE flat,
+       floor-cast per column with the same depth test as the
+       sprites, lit brighter than the floor around it so it
+       stays unmistakably findable. The first marker here was
+       a tall sign on a post; JD's review was that it did not
+       look like Doom, and the sign was retired in the same
+       round that restyled the 3D renderer's pad. Presentation
+       only: nothing here feeds the game, and the trigger is
+       game.c's center-distance test. */
+    if (lv->has_exit && sc->has_exit_flat) {
         double relx = lv->exitx - plv.x, rely = lv->exity - plv.y;
         double invdet = 1.0 / (planex * diry - dirx * planey);
-        double trx = invdet * (diry * relx - dirx * rely);
         double depth = invdet * (-planey * relx + planex * rely);
         if (depth > 0.1) {
-            int cellh = (int)(H / depth); /* one cell, screen px */
-            int screenx = (int)((W / 2.0) * (1.0 + trx / depth));
-            int floorline = H / 2 + cellh / 2;
-            int panelw = cellh * 3 / 4, panelh = cellh / 2;
-            int postw = cellh / 16 + 1;
-            int padx = screenx - cellh / 2; /* pad spans the cell */
-            int padh = cellh / 20 + 1;
-            int px0 = screenx - postw / 2, px1 = px0 + postw;
-            int x0 = screenx - panelw / 2, x1 = x0 + panelw;
-            int y1 = floorline - cellh / 4; /* panel bottom edge */
-            int y0 = y1 - panelh;           /* panel top edge */
-            int sx, sy;
-            if (cellh > 8) {
-                /* floor pad */
-                for (sx = padx; sx < padx + cellh; sx++) {
-                    if (sx < 0 || sx >= W) continue;
-                    if (depth >= zbuf[sx]) continue;
-                    for (sy = floorline - padh; sy < floorline; sy++)
-                        if (sy >= 0 && sy < H)
-                            img_put(fb, sx, sy, 24, 160, 64);
-                }
-                /* post */
-                for (sx = px0; sx < px1; sx++) {
-                    if (sx < 0 || sx >= W) continue;
-                    if (depth >= zbuf[sx]) continue;
-                    for (sy = y1; sy < floorline - padh; sy++)
-                        if (sy >= 0 && sy < H)
-                            img_put(fb, sx, sy, 110, 110, 110);
-                }
-                /* panel: green field, white border, white
-                   downward arrow (the way out is down and
-                   through) */
-                for (sx = x0; sx < x1; sx++) {
-                    int u = sx - x0;
-                    if (sx < 0 || sx >= W) continue;
-                    if (depth >= zbuf[sx]) continue;
-                    for (sy = y0; sy < y1; sy++) {
-                        int v = sy - y0;
-                        int bw = panelh / 10 + 1;
-                        int cu = panelw / 2;
-                        int sw2 = panelw / 16 + 1;
-                        int white = 0;
-                        unsigned char r, g, b;
-                        if (sy < 0 || sy >= H) continue;
-                        if (u < bw || u >= panelw - bw ||
-                            v < bw || v >= panelh - bw)
-                            white = 1;
-                        else if (v >= panelh / 4 && v < panelh / 2 &&
-                                 u >= cu - sw2 && u < cu + sw2)
-                            white = 1; /* arrow shaft */
-                        else if (v >= panelh / 2 && v < 3 * panelh / 4) {
-                            int hw = sw2 + (3 * panelh / 4 - v) / 2;
-                            if (u >= cu - hw && u < cu + hw)
-                                white = 1; /* arrow head */
-                        }
-                        if (white) { r = 245; g = 245; b = 245; }
-                        else       { r = 24;  g = 176; b = 72; }
-                        img_put(fb, sx, sy, r, g, b);
-                    }
+            /* the pad's floor footprint: the exit cell inset
+               by a small margin, like the 3D renderer's
+               raised platform */
+            double px0 = lv->exitx - 0.45, px1 = lv->exitx + 0.45;
+            double py0 = lv->exity - 0.45, py1 = lv->exity + 0.45;
+            int sx;
+            for (sx = 0; sx < W; sx++) {
+                double camx = 2.0 * sx / W - 1.0;
+                double rdx = dirx + planex * camx;
+                double rdy = diry + planey * camx;
+                double t0 = 0.0, t1 = 1e30, ta, tb;
+                int ytop, ybot, sy;
+                /* slab test: the t range (t = perpendicular
+                   distance, as ray . dir = 1) where this
+                   column's ray crosses the pad footprint */
+                if (fabs(rdx) > 1e-9) {
+                    ta = (px0 - plv.x) / rdx; tb = (px1 - plv.x) / rdx;
+                    if (ta > tb) { double q = ta; ta = tb; tb = q; }
+                    if (ta > t0) t0 = ta;
+                    if (tb < t1) t1 = tb;
+                } else if (plv.x < px0 || plv.x > px1) continue;
+                if (fabs(rdy) > 1e-9) {
+                    ta = (py0 - plv.y) / rdy; tb = (py1 - plv.y) / rdy;
+                    if (ta > tb) { double q = ta; ta = tb; tb = q; }
+                    if (ta > t0) t0 = ta;
+                    if (tb < t1) t1 = tb;
+                } else if (plv.y < py0 || plv.y > py1) continue;
+                if (t0 >= t1 || t1 <= 0.05) continue;
+                if (t0 < 0.05) t0 = 0.05;
+                if (t0 >= zbuf[sx]) continue; /* wall in front */
+                if (t1 > zbuf[sx]) t1 = zbuf[sx];
+                /* rows: y = H/2 + (H/2)/t, so the far edge
+                   (t1) is the higher row, the near edge (t0)
+                   the lower one */
+                ytop = H / 2 + (int)((H * 0.5) / t1);
+                ybot = H / 2 + (int)((H * 0.5) / t0);
+                if (ytop < H / 2 + 1) ytop = H / 2 + 1;
+                if (ybot > H - 1) ybot = H - 1;
+                for (sy = ytop; sy <= ybot; sy++) {
+                    double t = (H * 0.5) / (sy - H / 2);
+                    double wx, wy;
+                    int u, v, lvl;
+                    unsigned char c, rgb[3];
+                    if (t < t0 || t > t1) continue;
+                    wx = plv.x + rdx * t;
+                    wy = plv.y + rdy * t;
+                    u = ((int)(wx * 64.0)) & 63;
+                    v = ((int)(wy * 64.0)) & 63;
+                    c = sc->exit_flat[v * 64 + u];
+                    lvl = (int)(t * 3.0) - 6; /* machinery glow */
+                    if (lvl < 0) lvl = 0;
+                    if (lvl > 31) lvl = 31;
+                    wad_shade(wad, lvl, c, rgb);
+                    img_put(fb, sx, sy, rgb[0], rgb[1], rgb[2]);
                 }
             }
         }
@@ -486,13 +517,21 @@ void scene_render(const wadfile *wad, const level *lv, const scene_t *sc,
 void scene_draw_weapon(const wadfile *wad, const scene_t *sc,
                        image *fb, int flash)
 {
+    scene_draw_weapon_at(wad, sc, fb, flash, fb->h / 2, fb->h);
+}
+
+void scene_draw_weapon_at(const wadfile *wad, const scene_t *sc,
+                          image *fb, int flash, int aim_y, int ybase)
+{
     static const int arm[4][2] = { { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } };
     const doom_pic *pic = NULL;
     double scale;
-    int dw, dh, x0, ybase, x, y, i, cx, cy;
+    int dw, dh, x0, x, y, i, cx, cy;
 
     cx = fb->w / 2;
-    cy = fb->h / 2;
+    cy = aim_y;
+    if (cy < 4) cy = 4;
+    if (cy > fb->h - 5) cy = fb->h - 5;
     for (i = 0; i < 4; i++) {
         img_put(fb, cx + arm[i][0] + 1, cy + arm[i][1] + 1, 16, 16, 16);
         img_put(fb, cx + arm[i][0], cy + arm[i][1], 235, 235, 235);
@@ -507,7 +546,9 @@ void scene_draw_weapon(const wadfile *wad, const scene_t *sc,
     dh = (int)(pic->h * scale + 0.5);
     if (dw <= 0 || dh <= 0) return;
     x0 = (fb->w - dw) / 2;
-    ybase = fb->h; /* the grip runs off the bottom edge */
+    if (ybase > fb->h) ybase = fb->h; /* grip at the view's
+        bottom edge: the full framebuffer height, or the top
+        of the status bar when the HUD is up */
     for (y = 0; y < dh; y++) {
         int sy = ybase - dh + y;
         int texy;

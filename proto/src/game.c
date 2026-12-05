@@ -47,6 +47,7 @@ static int install_level(game_t *g, const level *src)
     g->pl.x = g->lv.startx;
     g->pl.y = g->lv.starty;
     g->pl.angle = 0.0;
+    g->pl.pitch = 0.0;
     g->has_key = 0;
     combat_reset(g);
     return 0;
@@ -64,6 +65,7 @@ static void reset_level(game_t *g)
     g->pl.x = g->lv.startx;
     g->pl.y = g->lv.starty;
     g->pl.angle = 0.0;
+    g->pl.pitch = 0.0;
     g->has_key = 0;
     combat_reset(g);
 }
@@ -349,8 +351,8 @@ static void enemy_step(game_t *g, entity *e)
    When the clock reaches zero the enemy attempts one step if
    it can see the player (within range, line of sight clear);
    the clock resets either way, so step opportunities land on
-   ticks 30, 60, 90, ... of the level, for every enemy alike.
-   Enemies act in entity index order. */
+   ticks GAME_ENEMY_STEP_TICKS, 2x, 3x, ... of the level, for
+   every enemy alike. Enemies act in entity index order. */
 static void enemies_step(game_t *g)
 {
     int i;
@@ -520,9 +522,28 @@ static void interactions(game_t *g)
         }
     }
 
-    /* the exit: stepping onto its cell */
-    if (level_at(&g->lv, pcx, pcy) == 'X')
-        complete_level(g);
+    /* The exit: standing on it, not just touching its cell.
+       The trigger is a center distance, not cell membership:
+       entering the exit cell at its edge leaves the player's
+       center a full half cell from the middle, and a corner
+       graze leaves it about 0.71 away, so the old on-cell
+       check completed levels the player had only brushed
+       past (in seed 1337's first level the exit sits right
+       behind the door, and stepping through the doorway
+       nearly finished the level). GAME_EXIT_RADIUS (0.30) is
+       inside the player's own radius plus a small margin:
+       the player's disc (radius 0.2) must actually cover the
+       pad's center. Backing onto the pad still counts, on
+       purpose: standing on the exit is standing on it,
+       whichever way the player faces. The headless solver
+       walks cell centers, so its completions are unchanged. */
+    if (g->lv.has_exit) {
+        double dx = g->pl.x - g->lv.exitx;
+        double dy = g->pl.y - g->lv.exity;
+        if (dx * dx + dy * dy <=
+            GAME_EXIT_RADIUS * GAME_EXIT_RADIUS)
+            complete_level(g);
+    }
 }
 
 void game_tick(game_t *g, double vx, double vy)

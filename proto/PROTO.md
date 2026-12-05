@@ -1123,6 +1123,315 @@ read it uninitialized; presentation only, no log impact),
 and hardened `mouse_clip` against an empty client rect
 (a minimized window has no area to confine to).
 
+## Integration: the 3D renderer, the 256-tick loop, and the comfort gate (Dec 4, 2026, night)
+
+JD directed this round in chat: integrate the Phase E
+true-3D renderer into the main game as the default, and put
+the game loop on the Timing Handshake pattern. Three
+addenda arrived from his playtests the same night: an
+on-screen build stamp, an exit trigger refinement, a
+Doom-idiom exit restyle, and a Doom status bar. A fourth
+item arrived as a priority: JD played the fix-round build
+with his own DOOM2.WAD and hit a rendering flicker strong
+enough to cause him physical discomfort (his words: an
+epileptic-type response, no fit, but real discomfort). That
+became a comfort gate: this build does not ship with an
+unexplained flicker. The investigation is section 6 below.
+
+### 1. The 3D renderer, integrated
+
+`src/render3d.c` is the Phase E polygon renderer (textured
+quads, perspective-correct, per-pixel depth buffer, textured
+floor and ceiling flats, yaw and pitch freelook, billboards)
+adapted from the prototype in `../proto3d/` to the game's
+own seams: its billboards are the game's live entities read
+fresh every frame (taken entities vanish, a hit flashes
+bright), an opened door cell draws the raised leaf, and the
+billboard order is computed per frame. It sits behind the
+same render seam as the DDA raycaster everywhere:
+
+- Interactive front ends (Win32 and X11) default to the 3D
+  renderer. `--raycast` selects the DDA raycaster;
+  `--3d` names the default explicitly. The flags may sit
+  anywhere on the command line.
+- The choice is per level: each chained level builds both
+  scenes, and the raycaster takes any level whose 3D scene
+  cannot be built or has no wall texture. The build stamp
+  (section 4) always names the renderer actually on screen.
+- The headless front end takes the same flags: the scripted
+  fixture frames and the solve snaps render through
+  whichever renderer is selected, DDA by default there so
+  the fixture hashes stay the historical ones.
+- Gameplay is renderer-independent: the full headless
+  battery (section 5) runs the same core either way, and
+  the solve driver renders its snaps through the selected
+  renderer without the events changing.
+
+Pitch: under the 3D renderer the mouse also pitches the
+view (Win32 front end; sensitivity shared with yaw, clamped
+to about 77 degrees). Pitch is presentation only: it lives
+on `player_t` beside the angle, the game core never reads
+it, the shot stays in the plane, and the crosshair is drawn
+at the projected aim row so it still marks where the pistol
+points. Keyboard-only play is complete without it; the X11
+front end has no mouse and keeps the pitch at zero.
+
+### 2. The loop: 256 ticks, 30 frames, input latched twice
+
+JD's spec, in his terms: control and input sampling at 256
+ticks per second, frame sampling at 30 fps ("input sampled
+at 256 makes 30 frames feel like 60"), and "implement it
+just like LithoLattice's: sample the input at the beginning
+of the main loop and the end of the main loop."
+
+Both interactive front ends now run exactly that:
+
+- The simulation advances in fixed ticks of 1/256 s
+  (`GAME_TICK_RATE 256`) from an accumulator; at most one
+  wall-clock second of ticks (256) runs per loop iteration,
+  and any deeper backlog is dropped rather than spiraled.
+- An input latch is the only input the sim ever sees. The
+  sampler runs at the BEGINNING of the main loop and again
+  at the END of it; each sample snapshots the keys and
+  drains the accumulated raw mouse counts into the latch. A
+  tick consumes the latch exactly as it stands at the tick
+  boundary: fire, then mouse yaw and pitch, then keyboard
+  turn, then the move, the same order the headless scripted
+  driver uses. Mouse counts are consumed by the first tick
+  that runs after they were latched, so motion is never
+  applied twice and never waits for a frame.
+- The renderer runs on its own clock at 30 fps and samples
+  the latest committed sim state. Rendering never feeds
+  back into the sim. Presentation-only interpolation was
+  allowed by the brief if it stayed clean; it is NOT
+  shipped: with input latched at 256 the committed state is
+  never more than a tick stale at frame time, the proof
+  below is exact without it, and an interpolator would be
+  one more moving part between JD and the comfort gate.
+- Headless modes keep their scripted-input determinism
+  untouched; nothing about the loop reaches the event log.
+
+Every gameplay constant that was expressed in ticks was
+re-derived from its duration in seconds, so behavior at
+256 TPS matches the design intent of the old 60 TPS rate:
+
+| Constant | Meaning | At 60 TPS | At 256 TPS |
+|---|---|---|---|
+| `GAME_ENEMY_COOLDOWN` | seconds between one enemy's hits | 60 ticks (1.0 s) | 256 ticks |
+| `GAME_WEAPON_COOLDOWN` | seconds between pistol shots | 15 ticks (0.25 s) | 64 ticks |
+| `GAME_ENEMY_STEP_TICKS` | seconds between enemy steps | 30 ticks (0.5 s) | 128 ticks |
+| `GAME_SHOT_FLASH_TICKS` | muzzle flash duration | 3 ticks (0.05 s) | 13 ticks |
+| `GAME_HIT_FLASH_TICKS` | enemy hit flash duration | 6 ticks (0.10 s) | 26 ticks |
+
+Movement speeds were already in cells per second and did
+not change. The conversion is visible in exactly one
+battery artifact: in looptest segment B the standing player
+now dies at idle tick 2311 under 10 hits instead of tick
+539 under 9 (the hit that lands depends on where the
+cooldown boundary falls inside the segment); the segment
+summary, damage 11, is identical. See gate (b).
+
+Tick cost, measured with the new `--tickbench` mode (60
+game-seconds, 15,360 ticks of scripted circular play with
+enemies hunting, bench VM): seed 1337 runs 0.112
+microseconds per tick (about 8.9 million ticks per second),
+seed 424242 runs 0.127 microseconds per tick (about 7.9
+million per second). The 256 TPS budget is met with roughly
+four orders of magnitude to spare.
+
+### 3. The exit: trigger and restyle
+
+Trigger (Addendum 1): the exit no longer fires when the
+player's position point enters the exit cell. It fires only
+when the position is within `GAME_EXIT_RADIUS` (0.30 cell
+units) of the exit cell's center. Justification: entering
+the cell at its edge leaves the center 0.5 away, and a
+corner graze about 0.71, so both stay inert; 0.30 means the
+player's own disc (radius 0.2) covers the pad's center,
+which reads as standing on the teleporter. Backing onto the
+pad still counts once the center is covered: that is
+deliberate, the pad is a place, not a facing test. The
+headless solver walks cell centers, so completions are
+unchanged; gate (b) covers this explicitly. The generator
+was not touched (door-to-exit spacing is a separate later
+tuning item).
+
+Restyle (Addendum 2): JD's review of the fix round was
+that the exit sign "doesn't look very doomy." The tall
+sign, post and arrow panel are retired in both renderers.
+The exit is now Doom's own level-exit device, a teleporter
+pad: in the 3D renderer a low raised platform (a metal rim
+in the wall texture, the WAD's GATE flat on top, lit
+brighter than the floor around it); in the raycaster the
+same GATE flat floor-cast onto the exit cell with the
+sprites' per-column depth test. The pad stays unmistakably
+findable (bright, textured, in-world) and reads as Doom
+machinery. A WAD with no GATE or FLAT14 flat gets a
+synthesized plate in palette space, so the exit is never
+invisible. The LEVEL banner stays. The scripted fixture
+frames are byte-identical to the previous round: no fixture
+viewpoint has the exit cell's floor in frame, then or now,
+so the frame inventory below is unchanged; the pad's first
+in-frame proof is the integrated build's own frame
+(`DoomInfinite-3D-Integrated.png`, captured from this
+build's headless `--3d` mode, pitched down at the pad).
+
+### 4. The status bar and the build stamp
+
+The HUD (Addendum 3): JD's review was that the drawn HUD
+"doesn't look very doomy" either. The interactive front
+ends now draw Doom's classic status bar from the WAD's own
+ST* lumps (`src/hud.c`): the STBAR strip across the bottom,
+tall red STTNUM numerals for AMMO, HEALTH and ARMOR, the
+percent signs, the key icon when the key is held, and the
+hero's face in the center. The face is the WAD's STF set:
+it bloodies through the five classic health bands as
+health falls, glances left and right on a fixed cycle, and
+grimaces (STFKILL0) for half a second after the player
+takes damage. Which direction a hit came from is NOT shown:
+the game reports damage without a direction, and inventing
+one would be a lie in the HUD; that part of the classic bar
+stays a stretch goal. The weapon view model now rests on
+top of the bar, the way the classic view sits above its
+bar. Level and deaths ride in small print inside the bar.
+A WAD without the ST* lumps falls back to the older drawn
+bar, unchanged.
+
+The build stamp (Addendum 1): a line along the bar's
+bottom edge names the game, the renderer on screen (3D or
+DDA), the sim rate, and the build: `NANOTENSOR DOOM
+INFINITE 3D SIM 256 TPS BUILD <hash>`, where the hash is
+`BUILD_STAMP` in `src/build_stamp.h`, set at delivery time
+to the source commit the shipped binaries were built from
+(the stamp change and the rebuilt binaries land in the
+following commit). JD's version discipline, in-game: any
+screenshot or video names its own build. Presentation
+only; the headless logs never see it. In the fallback bar
+the stamp rides in the screen's top-left corner instead.
+
+### 5. Determinism gates
+
+Gate (a), self-consistency at 256 TPS: solve 1337 x5,
+solve 424242 x10, looptest and combattest each ran twice;
+all four event logs are byte-identical across the two runs.
+
+Gate (b), outcome equivalence with the pre-integration
+60 TPS build, now covering the rate change AND the exit
+trigger change together:
+
+- solve 1337 x5: summary `levels_solved=5 deaths=0 keys=5
+  doors=5 skips=0 final_health=60 final_ammo=70 armor=50`,
+  identical to baseline; the full event log is also
+  byte-identical to the 60 TPS baseline.
+- solve 424242 x10: summary `levels_solved=10 deaths=2
+  keys=11 doors=10 skips=0 final_health=25 final_ammo=150
+  armor=0`, identical to baseline; the log differs only in
+  the ordering of DAMAGE events within a level (the same
+  events, the same counts).
+- looptest: PASS, summary `damage=11 heal=1 deaths=1 keys=1
+  doors=1` identical to baseline; the segment B text
+  reports the death at idle tick 2311 with 10 standing hits
+  (baseline: tick 539, 9 hits), the cooldown-boundary
+  artifact named in section 2.
+- combattest: PASS; the segment texts carry the re-derived
+  tick numbers (enemy steps at 128/256/384, hits at
+  256/320/384; segment 2 hits at 872 and 1128), everything
+  else identical.
+
+The exit trigger change is inside gate (b)'s scope and
+passed it: the solver walks cell centers, every baseline
+completion still completes, and no summary moved.
+
+### 6. The flicker investigation (the comfort gate)
+
+Isolated by areas, then instrumented, per JD's doctrine.
+
+Area 1, the present path: CONVICTED, and the root cause is
+in the CURRENT shipped build (the fix round), not in this
+round's work. The fix round's blit filled the whole client
+area solid black and then stretched the frame over it, both
+directly on the window DC, and the main loop presented as
+fast as it could spin. The fill and the frame are two
+separate paints; the display can catch the black in
+between, and at an unthrottled loop rate that is a
+full-screen black strobe. With the id WAD's high-contrast
+art the strobe is at its most visible. Fix, in this build:
+the frame is composed in an off-screen back buffer (black
+fill for the letterbox, then the stretch) and presented
+with a single BitBlt, so no intermediate state ever
+reaches the glass; presentation is bounded to the 30 fps
+render clock instead of the loop's spin; WM_PAINT repaints
+go through the same back buffer. The X11 front end already
+presented as a single XPutImage of the composed frame; it
+now also re-puts the last composed frame whole on Expose.
+
+Area 2, shading quantization shimmer: CHARACTERIZED, not
+convicted. Both renderers shade by COLORMAP level from
+distance (the raycaster in steps of 3.0 per cell, the 3D
+renderer 2.6), so as the viewpoint moves, pixels cross
+band edges and pop. This is Doom's own shading discipline
+and it shimmers in the original engine too; it is not a
+strobe and it does not fire on a still scene. Measured
+with `--statictest` (below): a quarter-degree camera turn
+changes 33.4 percent of pixels under the raycaster (max
+channel delta 107) and 47.3 percent under the 3D renderer
+(max delta 144), mostly single texel and single band
+steps. At 256 TPS with 30 fps frames the viewpoint also
+moves less per presented frame than it did in the shipped
+build, so band crossings arrive less often.
+
+Area 3, frame pacing: addressed by the same fix as area 1
+(the shipped loop was unthrottled; this loop presents on a
+30 fps clock with a bounded accumulator).
+
+Area 4, per-frame full-screen effects: cleared. There are
+none in the renderer: no palette shifts, no full-screen
+flashes; the shot and hit flashes are small, tick-timed
+sprite states.
+
+The regression check is a new headless mode,
+`--statictest <wad> <level>`, run here against
+`levels/level1_noenemy.txt` (an enemy-free level: with
+nothing able to move, the checks are exact):
+
+- Same state rendered twice: byte-identical, both
+  renderers (0 pixels differ). The renderers are pure
+  functions of state; they generate no flicker of their
+  own.
+- A static scene rendered again after 256 ticks of zero
+  input: byte-identical, both renderers, 0 events fired.
+  Any delta on a static scene would have convicted the
+  renderer; there is none.
+- The micro-rotation band profile from area 2 above.
+
+Review findings from this round, all fixed and re-run:
+the ASan build caught a small heap leak in the headless
+argv filter (the filtered argument array was never freed;
+it is a stack array now), a snprintf truncation warning in
+the HUD art loader (buffer widened), and the statictest's
+first run counted the init-time LEVEL_START event against
+its static check (an instrumentation error, not the game;
+the counter now starts after init). After the fixes the
+full battery above was re-run end to end, the fixture
+frames re-rendered (unchanged), and ASan/UBSan runs of
+statictest, solve and combattest are clean. The X11 front
+end's scripted test passes under Xvfb (`x11 test ok (30
+frames)`, both renderers); Xvfb on this bench needs
+`-nolock` tonight because /tmp is full, a bench condition,
+not a project one.
+
+Honest limits: the Win32 exe cannot run on this bench
+(Wine is broken at startup, the same wall as the previous
+rounds), so the back-buffer present is verified by
+inspection and by the mechanism it removes, and its native
+confirmation waits for Sunday's workstation session, which
+is also the confirming run for the flicker fix with JD's
+own DOOM2.WAD: the id WAD is not on this bench, so the
+content side was proven with Freedoom and the delta to the
+id art reasoned from the mechanism (the strobe was in the
+present path, which is WAD-independent). The exe imports
+only KERNEL32, USER32, GDI32 and msvcrt, as before.
+
 ## Layout
 
 ```

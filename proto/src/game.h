@@ -1,8 +1,13 @@
 /* game.h - the gameplay loop for NanoTensor Doom: Infinite.
  *
  * game_t wraps a mutable copy of a level and advances it in
- * fixed steps (game_tick, 1/60 s). All timing is in ticks: no
- * wall clock, no randomness anywhere in the loop.
+ * fixed steps (game_tick). The step rate is 256 ticks per
+ * second (the Timing Handshake integration, Dec 4, 2026; it
+ * was 60 before): every duration below is stated in seconds
+ * and converted to ticks at that rate, so the game's timing
+ * means the same thing it always meant. No wall clock and no
+ * randomness anywhere in the loop; the front ends latch input
+ * and the sim consumes only the latch at tick boundaries.
  *
  * Rules (see PROTO.md for the full statement):
  *   - Walking onto the key cell picks up the key.
@@ -18,17 +23,17 @@
  *     against their own caps.
  *   - Combat (Phase C). The player carries a hitscan pistol:
  *     game_fire() resolves one shot instantly along the
- *     facing, 10 damage, 15 ticks between shots, 1 ammo per
+ *     facing, 10 damage, 0.25 s between shots, 1 ammo per
  *     shot from a pool that starts at 50 (cap 200). An ammo
  *     box restores 20. Armor (cap 100, a suit restores 50)
  *     absorbs half of every contact hit, rounding down, and
  *     depletes by what it absorbed.
  *   - Enemies have 30 health. An enemy with line of sight to
  *     the player (grid DDA, at most 8 cells) steps one cell
- *     toward the player along a BFS path every 30 ticks; with
+ *     toward the player along a BFS path every 0.5 s; with
  *     no line of sight, or no path, it holds position. Contact
  *     (centers within 0.5 cells) deals 10 damage, with a
- *     per-enemy cooldown of 60 ticks between hits from the
+ *     per-enemy cooldown of 1.0 s between hits from the
  *     same enemy. A shot enemy at 0 health dies and is
  *     removed.
  *   - Death (health reaches 0) restores health to 100, clears
@@ -69,24 +74,32 @@ enum {
 
 typedef void (*game_event_fn)(void *ctx, int ev, int a, int b);
 
-#define GAME_TICK_DT (1.0 / 60.0)
+#define GAME_TICK_RATE 256 /* ticks per second */
+#define GAME_TICK_DT (1.0 / 256.0)
 #define GAME_MAX_HEALTH 100
 #define GAME_HEAL_AMOUNT 25
 #define GAME_ENEMY_DAMAGE 10
-#define GAME_ENEMY_COOLDOWN 60 /* ticks: one hit per second per enemy */
+#define GAME_ENEMY_COOLDOWN 256 /* ticks: 1.0 s per enemy */
 #define GAME_TOUCH_RADIUS 0.5  /* cells, center to center */
+#define GAME_EXIT_RADIUS 0.30  /* cells: the exit fires only
+                                  when the player's center is
+                                  this close to the exit cell's
+                                  center, so grazing the cell's
+                                  edge or corner never completes
+                                  a level by accident */
 
-/* Combat (Phase C). All fixed numbers, all in ticks or cells:
-   no randomness anywhere in resolution. */
+/* Combat (Phase C). All fixed numbers, durations converted
+   to ticks at GAME_TICK_RATE; no randomness anywhere in
+   resolution. */
 #define GAME_START_AMMO 50
 #define GAME_MAX_AMMO 200
 #define GAME_AMMO_PICKUP 20     /* one ammo box */
 #define GAME_MAX_ARMOR 100
 #define GAME_ARMOR_PICKUP 50    /* one armor suit */
 #define GAME_WEAPON_DAMAGE 10   /* one pistol hit */
-#define GAME_WEAPON_COOLDOWN 15 /* ticks between shots */
+#define GAME_WEAPON_COOLDOWN 64 /* ticks: 0.25 s between shots */
 #define GAME_ENEMY_HEALTH 30    /* three pistol hits */
-#define GAME_ENEMY_STEP_TICKS 30 /* one cell per 30 ticks, with LOS */
+#define GAME_ENEMY_STEP_TICKS 128 /* ticks: one cell per 0.5 s, with LOS */
 #define GAME_ENEMY_LOS_RANGE 8.0 /* cells, center to center */
 #define GAME_SHOT_RADIUS 0.5    /* ray to enemy center, cells */
 
@@ -95,8 +108,8 @@ typedef void (*game_event_fn)(void *ctx, int ev, int a, int b);
    flash; they are written at the same moments the matching
    events fire and decayed per tick, and nothing in the game
    ever reads them back. */
-#define GAME_SHOT_FLASH_TICKS 3 /* muzzle flash after a real shot */
-#define GAME_HIT_FLASH_TICKS 6  /* enemy flash after being hit */
+#define GAME_SHOT_FLASH_TICKS 13 /* 0.05 s of muzzle flash */
+#define GAME_HIT_FLASH_TICKS 26  /* 0.1 s of enemy flash */
 
 typedef struct {
     level lv;       /* mutable working copy */

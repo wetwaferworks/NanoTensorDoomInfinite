@@ -6,6 +6,7 @@
  *      snap NAME     render the current view to <outdir>/NAME.png
  *      turn DEG      rotate in place (positive = right turn)
  *      face DEG      set absolute facing (0 = east, 90 = south)
+ *      pitch DEG     set view pitch (polygon renderer only)
  *      fwd D         walk forward D cells (collision applies)
  *      back D        walk backward D cells
  *      left D        strafe left D cells
@@ -31,25 +32,47 @@
  *      headless --looptest <wad> <level> [outdir]
  *    Drives onto an enemy (one hit), retreats to a medikit
  *    (heal), returns and stands in contact until death (hits
- *    exactly 60 ticks apart), then solves the reset level.
+ *    exactly one cooldown apart), then solves the reset level.
  *
  * 4) Demo capture: the solve of mode 2, filmed.
  *      headless --demo <wad> <seed> <outdir> [step] [level2_ticks]
  *    Solves level 1 of the seed's chain end to end while
- *    writing a frame every <step> ticks (default 3, so 20 fps
- *    at the game's 60 ticks per second) as f00000.png, f00001.png,
- *    ... in <outdir>, then samples the first <level2_ticks>
- *    ticks of level 2 (default 360, six seconds) the same way.
- *    A short hold on each level's spawn view brackets the
- *    transition. Events log exactly as in solve mode, so a
- *    demo run can be diffed against a plain solve. */
+ *    writing a frame every <step> ticks (default 13, about
+ *    20 fps at the game's 256 ticks per second) as f00000.png,
+ *    f00001.png, ... in <outdir>, then samples the first
+ *    <level2_ticks> ticks of level 2 (default 1536, six
+ *    seconds) the same way. A short hold on each level's spawn
+ *    view brackets the transition. Events log exactly as in
+ *    solve mode, so a demo run can be diffed against a plain
+ *    solve.
+ *
+ * 5) Combat test: the Phase C battery on purpose-built
+ *    fixtures (see run_combattest below).
+ *      headless --combattest <wad> <levelsdir>
+ *
+ * 6) Tick benchmark: the raw cost of the simulation step at
+ *    the 256-tick rate, no rendering.
+ *      headless --tickbench <wad> <seed> [seconds]
+ *      headless --statictest <wad> <level>
+ *    Plays a fixed scripted input pattern (a pure function of
+ *    the tick count) for the given number of game seconds and
+ *    reports ticks per second and microseconds per tick.
+ *
+ * Renderer selection: the flag --3d or --raycast may appear
+ * anywhere on the command line and is stripped before the
+ * modes parse their arguments. Scripted, solve and demo
+ * frames default to the DDA raycaster (the fixture frames'
+ * history); --3d renders them with the integrated polygon
+ * renderer instead. The flag never reaches the event log. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include "wad.h"
 #include "level.h"
 #include "engine.h"
+#include "render3d.h"
 #include "game.h"
 #include "genlib.h"
 #include "img.h"
@@ -233,6 +256,8 @@ typedef struct {
     logctx *lc;
     wadfile *wad;
     scene_t *sc;
+    scene3d *sc3; /* built alongside sc when use3d is set */
+    int use3d;
     image *fb;
     const char *outdir;
     int door_snapped_level;
@@ -251,6 +276,34 @@ typedef struct {
     int demo_fail;
 } drive_ctx;
 
+/* The vertical field of view that frames the same view as the
+   raycaster's 66 degree horizontal field at this aspect. */
+static double fov_y_for(double aspect)
+{
+    return 2.0 * atan(tan(66.0 * M_PI / 360.0) / aspect);
+}
+
+/* Render the current view through the selected renderer, plus
+   the weapon overlay: the one place the solve and demo paths
+   draw, so the renderer flag switches every snap at once. */
+static void render_view(drive_ctx *dc)
+{
+    game_t *g = dc->g;
+    if (dc->use3d && dc->sc3) {
+        camera3d cam;
+        cam.px = g->pl.x;
+        cam.py = 0.5;
+        cam.pz = g->pl.y;
+        cam.yaw = g->pl.angle;
+        cam.pitch = g->pl.pitch;
+        cam.fov_y = fov_y_for((double)dc->fb->w / (double)dc->fb->h);
+        render3d(dc->sc3, &cam, dc->fb);
+    } else {
+        scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
+    }
+    scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
+}
+
 /* After each tick: rebuild the scene if a new level arrived,
    and take the door snap once per level. */
 static void drive_hook(drive_ctx *dc)
@@ -262,6 +315,16 @@ static void drive_hook(drive_ctx *dc)
             scene_free(dc->sc);
             if (scene_build(dc->wad, &g->lv, dc->sc) != 0)
                 fprintf(stderr, "solve: scene build failed\n");
+            if (dc->use3d) {
+                scene3d_free(dc->sc3);
+                dc->sc3 = scene3d_build(&g->lv, dc->wad);
+                if (!scene3d_has_walls(dc->sc3)) {
+                    fprintf(stderr, "solve: 3D scene has no wall "
+                            "texture, falling back to raycaster\n");
+                    scene3d_free(dc->sc3);
+                    dc->sc3 = NULL;
+                }
+            }
         }
     }
     if (dc->outdir && dc->lc->door_pending &&
@@ -269,8 +332,7 @@ static void drive_hook(drive_ctx *dc)
         char path[1024];
         dc->lc->door_pending = 0;
         dc->door_snapped_level = g->level_no;
-        scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
-        scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
+        render_view(dc);
         snprintf(path, sizeof(path), "%s/solve_lev%d_door.png",
                  dc->outdir, g->level_no);
         if (png_write(path, dc->fb) != 0)
@@ -287,8 +349,7 @@ static void drive_hook(drive_ctx *dc)
             dc->demo_stop = 1;
         if (dc->demo_tick >= dc->demo_step) {
             dc->demo_tick = 0;
-            scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
-            scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
+            render_view(dc);
             snprintf(path, sizeof(path), "%s/f%05ld.png",
                      dc->outdir, dc->demo_frames);
             if (png_write(path, dc->fb) != 0) {
@@ -392,6 +453,11 @@ static int solve_current_level(drive_ctx *dc)
 /* Mode 2: --solve                                                 */
 /* ---------------------------------------------------------------- */
 
+/* Renderer selection, set by main's flag scan: 1 renders the
+   solve and demo snaps (and the scripted frames) with the
+   polygon renderer. Presentation only. */
+static int g_use3d = 0;
+
 static int run_solve(const char *wadpath, const char *seedstr,
                      const char *countstr, const char *outdir)
 {
@@ -426,6 +492,7 @@ static int run_solve(const char *wadpath, const char *seedstr,
     dc.lc = &lc;
     dc.wad = &wad;
     dc.outdir = outdir;
+    dc.use3d = g_use3d;
     if (game_init_chain(&g, seed, log_event, &lc) != 0) {
         fprintf(stderr, "solve: could not generate level 1\n");
         wad_free(&wad);
@@ -447,6 +514,16 @@ static int run_solve(const char *wadpath, const char *seedstr,
             return 1;
         }
         dc.fb = fb;
+        if (dc.use3d) {
+            dc.sc3 = scene3d_build(&g.lv, &wad);
+            if (!scene3d_has_walls(dc.sc3)) {
+                fprintf(stderr, "solve: 3D scene has no wall "
+                        "texture, falling back to raycaster\n");
+                scene3d_free(dc.sc3);
+                dc.sc3 = NULL;
+                dc.use3d = 0;
+            }
+        }
         lc.need_scene = 0;
     }
     printf("solve begin seed=%llu levels=%d\n",
@@ -454,13 +531,13 @@ static int run_solve(const char *wadpath, const char *seedstr,
     while (solved < nlevels) {
         if (outdir) {
             char path[1024];
-            scene_render(&wad, &g.lv, &sc, &g.pl, fb, 66.0);
-            scene_draw_weapon(&wad, &sc, fb, g.shot_flash > 0);
+            render_view(&dc);
             snprintf(path, sizeof(path), "%s/solve_lev%d_start.png",
                      outdir, g.level_no);
             if (png_write(path, fb) != 0) {
                 fprintf(stderr, "solve: cannot write %s\n", path);
                 img_free(fb);
+                scene3d_free(dc.sc3);
                 scene_free(&sc);
                 game_free(&g);
                 wad_free(&wad);
@@ -470,7 +547,7 @@ static int run_solve(const char *wadpath, const char *seedstr,
         }
         if (solve_current_level(&dc) != 0) {
             fprintf(stderr, "solve: FAILED on level %d\n", g.level_no);
-            if (outdir) { img_free(fb); scene_free(&sc); }
+            if (outdir) { img_free(fb); scene3d_free(dc.sc3); scene_free(&sc); }
             game_free(&g);
             wad_free(&wad);
             return 1;
@@ -481,7 +558,7 @@ static int run_solve(const char *wadpath, const char *seedstr,
            (unsigned long long)seed, solved, lc.death_events,
            lc.key_events, lc.door_events, lc.skip_events, g.health,
            g.ammo, g.armor);
-    if (outdir) { img_free(fb); scene_free(&sc); }
+    if (outdir) { img_free(fb); scene3d_free(dc.sc3); scene_free(&sc); }
     game_free(&g);
     wad_free(&wad);
     return 0;
@@ -495,12 +572,10 @@ static int run_solve(const char *wadpath, const char *seedstr,
    viewer can take in a fresh level before the solver moves. */
 static int demo_hold(drive_ctx *dc, int times)
 {
-    game_t *g = dc->g;
     int i;
     for (i = 0; i < times; i++) {
         char path[1024];
-        scene_render(dc->wad, &g->lv, dc->sc, &g->pl, dc->fb, 66.0);
-        scene_draw_weapon(dc->wad, dc->sc, dc->fb, g->shot_flash > 0);
+        render_view(dc);
         snprintf(path, sizeof(path), "%s/f%05ld.png",
                  dc->outdir, dc->demo_frames);
         if (png_write(path, dc->fb) != 0) {
@@ -524,8 +599,9 @@ static int run_demo(const char *wadpath, const char *seedstr,
     image *fb = NULL;
     uint64_t seed;
     char *end = NULL;
-    int step = 3;        /* one frame every 3 ticks: 20 fps */
-    long budget = 360;   /* level 2 sample: 6 s at 60 ticks/s */
+    int step = 13;       /* one frame every 13 ticks: about
+                            20 fps at 256 ticks per second */
+    long budget = 1536;  /* level 2 sample: 6 s at 256 ticks/s */
     int rc = 1;
 
     seed = strtoull(seedstr, &end, 0);
@@ -559,6 +635,7 @@ static int run_demo(const char *wadpath, const char *seedstr,
     dc.wad = &wad;
     dc.outdir = outdir;
     dc.demo_step = step;
+    dc.use3d = g_use3d;
     if (game_init_chain(&g, seed, log_event, &lc) != 0) {
         fprintf(stderr, "demo: could not generate level 1\n");
         wad_free(&wad);
@@ -579,6 +656,16 @@ static int run_demo(const char *wadpath, const char *seedstr,
         return 1;
     }
     dc.fb = fb;
+    if (dc.use3d) {
+        dc.sc3 = scene3d_build(&g.lv, &wad);
+        if (!scene3d_has_walls(dc.sc3)) {
+            fprintf(stderr, "demo: 3D scene has no wall "
+                    "texture, falling back to raycaster\n");
+            scene3d_free(dc.sc3);
+            dc.sc3 = NULL;
+            dc.use3d = 0;
+        }
+    }
     lc.need_scene = 0;
     printf("demo begin seed=%llu step=%d level2_ticks=%ld\n",
            (unsigned long long)seed, step, budget);
@@ -611,6 +698,7 @@ static int run_demo(const char *wadpath, const char *seedstr,
     rc = 0;
 out:
     img_free(fb);
+    scene3d_free(dc.sc3);
     scene_free(&sc);
     game_free(&g);
     wad_free(&wad);
@@ -735,7 +823,8 @@ static int run_looptest(const char *wadpath, const char *levelpath)
     }
 
     /* Segment B: stand in contact until death. Hits must land
-       exactly one cooldown (60 ticks) apart. */
+       exactly one cooldown (GAME_ENEMY_COOLDOWN ticks, one
+       second) apart. */
     n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey, 0, 0, path);
     if (n < 0) n = bfs_path(&g.lv, (int)g.pl.x, (int)g.pl.y, ex, ey,
                             1, 0, path);
@@ -768,9 +857,10 @@ static int run_looptest(const char *wadpath, const char *levelpath)
                 if (damage_ticks[i] - damage_ticks[i - 1] !=
                     GAME_ENEMY_COOLDOWN)
                     spacing_ok = 0;
-            printf("looptest segment B ok: death at idle tick %ld, %d hits while standing, spacing %s\n",
+            printf("looptest segment B ok: death at idle tick %ld, %d hits while standing, spacing %s (%d ticks)\n",
                    death_tick, n_damage,
-                   spacing_ok ? "exactly 60 ticks" : "IRREGULAR");
+                   spacing_ok ? "exactly one cooldown" : "IRREGULAR",
+                   GAME_ENEMY_COOLDOWN);
             if (!spacing_ok) fail = 1;
             if ((int)g.pl.x != (int)g.lv.startx ||
                 (int)g.pl.y != (int)g.lv.starty) {
@@ -804,9 +894,11 @@ static int run_looptest(const char *wadpath, const char *levelpath)
 /* levels/: combat1.txt (approach, shooting, ammo) and           */
 /* combat2.txt (armor). Every event is recorded with the tick    */
 /* it fired on, and the choreography asserts the documented      */
-/* numbers: enemy steps at ticks 30 and 60, hits at 60, 75 and   */
-/* 90, death on the third hit, ammo arithmetic, dry fire at      */
-/* zero, and armor absorbing exactly half of each contact hit.   */
+/* numbers at the 256-tick rate: enemy steps at ticks 128, 256   */
+/* and 384 (one cell per 0.5 s), hits at 256, 320 and 384 (one   */
+/* shot per 0.25 s cooldown), death on the third hit, ammo       */
+/* arithmetic, dry fire at zero, and armor absorbing exactly     */
+/* half of each contact hit.                                     */
 /* ---------------------------------------------------------------- */
 
 typedef struct { long tick; int ev, a, b; } cev_t;
@@ -929,56 +1021,58 @@ static int ct_segment1(const char *wadpath, const char *levelpath)
     CT_CHECK(e1->x == 5.5 && e1->y == 1.5,
              "enemy 1 at %.1f,%.1f, want 5.5,1.5", e1->x, e1->y);
 
-    /* Approach: no step before tick 30, one cell at tick 30,
-       another at tick 60, a third at tick 90. */
-    ct_idle(&cc, &g, 29);
-    CT_CHECK(e1->x == 5.5, "enemy stepped early: x=%.1f at tick 29",
+    /* Approach: no step before tick 128, one cell at tick
+       128, another at tick 256, a third at tick 384 (one cell
+       per 0.5 s at the 256-tick rate). */
+    ct_idle(&cc, &g, 127);
+    CT_CHECK(e1->x == 5.5, "enemy stepped early: x=%.1f at tick 127",
              e1->x);
-    ct_idle(&cc, &g, 1); /* tick 30 */
+    ct_idle(&cc, &g, 1); /* tick 128 */
     CT_CHECK(e1->x == 4.5 && e1->y == 1.5,
-             "enemy at %.1f,%.1f after tick 30, want 4.5,1.5",
+             "enemy at %.1f,%.1f after tick 128, want 4.5,1.5",
              e1->x, e1->y);
-    ct_idle(&cc, &g, 30); /* tick 60 */
+    ct_idle(&cc, &g, 128); /* tick 256 */
     CT_CHECK(e1->x == 3.5 && e1->y == 1.5,
-             "enemy at %.1f,%.1f after tick 60, want 3.5,1.5",
+             "enemy at %.1f,%.1f after tick 256, want 3.5,1.5",
              e1->x, e1->y);
 
     /* Three shots at the documented ticks kill it: hits at
-       ticks 60, 75, 90 for 20, 10, 0 health. */
+       ticks 256, 320, 384 (one 0.25 s cooldown apart) for 20,
+       10, 0 health. */
     game_fire(&g);
     ev = ct_find(&cc, EV_SHOT, 0);
-    CT_CHECK(ev && ev->tick == 60 && ev->a == 49,
-             "shot 1: want tick 60 ammo 49");
+    CT_CHECK(ev && ev->tick == 256 && ev->a == 49,
+             "shot 1: want tick 256 ammo 49");
     ev = ct_find(&cc, EV_ENEMY_HIT, 0);
-    CT_CHECK(ev && ev->tick == 60 && ev->b == 20,
-             "hit 1: want tick 60 enemy_health 20");
-    ct_idle(&cc, &g, 15); /* tick 75 */
+    CT_CHECK(ev && ev->tick == 256 && ev->b == 20,
+             "hit 1: want tick 256 enemy_health 20");
+    ct_idle(&cc, &g, 64); /* tick 320 */
     game_fire(&g);
     ev = ct_find(&cc, EV_ENEMY_HIT, 1);
-    CT_CHECK(ev && ev->tick == 75 && ev->b == 10,
-             "hit 2: want tick 75 enemy_health 10");
-    ct_idle(&cc, &g, 15); /* tick 90: the enemy steps to (2,1) */
+    CT_CHECK(ev && ev->tick == 320 && ev->b == 10,
+             "hit 2: want tick 320 enemy_health 10");
+    ct_idle(&cc, &g, 64); /* tick 384: the enemy steps to (2,1) */
     CT_CHECK(e1->x == 2.5 && e1->y == 1.5,
-             "enemy at %.1f,%.1f after tick 90, want 2.5,1.5",
+             "enemy at %.1f,%.1f after tick 384, want 2.5,1.5",
              e1->x, e1->y);
     game_fire(&g);
     ev = ct_find(&cc, EV_ENEMY_HIT, 2);
-    CT_CHECK(ev && ev->tick == 90 && ev->b == 0,
-             "hit 3: want tick 90 enemy_health 0");
+    CT_CHECK(ev && ev->tick == 384 && ev->b == 0,
+             "hit 3: want tick 384 enemy_health 0");
     ev = ct_find(&cc, EV_ENEMY_DOWN, 0);
-    CT_CHECK(ev && ev->tick == 90, "enemy down: want tick 90");
+    CT_CHECK(ev && ev->tick == 384, "enemy down: want tick 384");
     CT_CHECK(e1->taken, "dead enemy not marked taken");
     CT_CHECK(g.ammo == 47, "ammo %d after 3 shots, want 47", g.ammo);
     printf("combattest segment 1: approach and kill ok "
-           "(steps at 30/60/90, hits at 60/75/90)\n");
+           "(steps at 128/256/384, hits at 256/320/384)\n");
 
     /* A shot into a wall: SHOT only, ammo still spent. */
     g.pl.angle = 3.141592653589793 / 2.0; /* south */
-    ct_idle(&cc, &g, 15); /* tick 105, cooldown over */
+    ct_idle(&cc, &g, 64); /* tick 448, cooldown over */
     game_fire(&g);
     ev = ct_find(&cc, EV_SHOT, 3);
-    CT_CHECK(ev && ev->tick == 105 && ev->a == 46,
-             "wall shot: want tick 105 ammo 46");
+    CT_CHECK(ev && ev->tick == 448 && ev->a == 46,
+             "wall shot: want tick 448 ammo 46");
     CT_CHECK(ct_find(&cc, EV_ENEMY_HIT, 3) == NULL,
              "wall shot produced a hit");
     printf("combattest segment 1: wall shot ok (ammo spent, no hit)\n");
@@ -1110,7 +1204,7 @@ static int ct_segment2(const char *wadpath, const char *levelpath)
     /* Idle: the enemy crosses the room on its own, steps onto
        the player, and hits through the armor. Each hit: 10
        damage, armor absorbs 5, health loses 5, armor drops 5.
-       Hits land exactly one cooldown (60 ticks) apart. */
+       Hits land exactly one cooldown apart. */
     waited = 0;
     while (cc.lc.damage_events < 2 && waited < 6000) {
         ct_tick(&cc, &g, 0.0, 0.0);
@@ -1170,6 +1264,7 @@ static int run_script(int argc, char **argv)
     wadfile wad;
     level lv;
     scene_t sc;
+    scene3d *sc3 = NULL;
     player_t pl;
     image *fb;
     FILE *sf;
@@ -1182,6 +1277,9 @@ static int run_script(int argc, char **argv)
         fprintf(stderr, "       headless --looptest <wad> <level>\n");
         fprintf(stderr, "       headless --combattest <wad> <levelsdir>\n");
         fprintf(stderr, "       headless --demo <wad> <seed> <outdir> [step] [level2_ticks]\n");
+        fprintf(stderr, "       headless --tickbench <wad> <seed> [seconds]\n");
+        fprintf(stderr, "       headless --statictest <wad> <level>\n");
+        fprintf(stderr, "       (--3d renders frames with the polygon renderer)\n");
         return 2;
     }
     if (argc >= 7) { W = atoi(argv[5]); H = atoi(argv[6]); }
@@ -1200,14 +1298,25 @@ static int run_script(int argc, char **argv)
         wad_free(&wad);
         return 1;
     }
+    if (g_use3d) {
+        sc3 = scene3d_build(&lv, &wad);
+        if (!scene3d_has_walls(sc3)) {
+            fprintf(stderr, "headless: 3D scene has no wall "
+                    "texture, falling back to raycaster\n");
+            scene3d_free(sc3);
+            sc3 = NULL;
+        }
+    }
 
     pl.x = lv.startx;
     pl.y = lv.starty;
     pl.angle = 0.0; /* east */
+    pl.pitch = 0.0;
 
     fb = img_new(W, H);
     if (!fb) {
         fprintf(stderr, "headless: out of memory\n");
+        scene3d_free(sc3);
         scene_free(&sc);
         level_free(&lv);
         wad_free(&wad);
@@ -1218,6 +1327,7 @@ static int run_script(int argc, char **argv)
     if (!sf) {
         fprintf(stderr, "headless: cannot open script %s\n", argv[3]);
         img_free(fb);
+        scene3d_free(sc3);
         scene_free(&sc);
         level_free(&lv);
         wad_free(&wad);
@@ -1233,13 +1343,25 @@ static int run_script(int argc, char **argv)
         if (strcmp(cmd, "snap") == 0) {
             char path[1024];
             if (sscanf(line, "%*s %127s", arg) != 1) continue;
-            scene_render(&wad, &lv, &sc, &pl, fb, 66.0);
+            if (sc3) {
+                camera3d cam;
+                cam.px = pl.x;
+                cam.py = 0.5;
+                cam.pz = pl.y;
+                cam.yaw = pl.angle;
+                cam.pitch = pl.pitch;
+                cam.fov_y = fov_y_for((double)W / (double)H);
+                render3d(sc3, &cam, fb);
+            } else {
+                scene_render(&wad, &lv, &sc, &pl, fb, 66.0);
+            }
             scene_draw_weapon(&wad, &sc, fb, 0);
             snprintf(path, sizeof(path), "%s/%s.png", argv[4], arg);
             if (png_write(path, fb) != 0) {
                 fprintf(stderr, "headless: cannot write %s\n", path);
                 fclose(sf);
                 img_free(fb);
+                scene3d_free(sc3);
                 scene_free(&sc);
                 level_free(&lv);
                 wad_free(&wad);
@@ -1251,6 +1373,10 @@ static int run_script(int argc, char **argv)
             pl.angle += v1 * M_PI / 180.0;
         } else if (strcmp(cmd, "face") == 0 && sscanf(line, "%*s %lf", &v1) == 1) {
             pl.angle = v1 * M_PI / 180.0;
+        } else if (strcmp(cmd, "pitch") == 0 && sscanf(line, "%*s %lf", &v1) == 1) {
+            /* view pitch in degrees (positive looks up); only
+               the polygon renderer shows it */
+            pl.pitch = v1 * M_PI / 180.0;
         } else if (strcmp(cmd, "fwd") == 0 && sscanf(line, "%*s %lf", &v1) == 1) {
             player_walk(&lv, &pl, v1, 0);
         } else if (strcmp(cmd, "back") == 0 && sscanf(line, "%*s %lf", &v1) == 1) {
@@ -1268,14 +1394,262 @@ static int run_script(int argc, char **argv)
     }
     fclose(sf);
     img_free(fb);
+    scene3d_free(sc3);
     scene_free(&sc);
     level_free(&lv);
     wad_free(&wad);
     return 0;
 }
 
+/* ---------------------------------------------------------------- */
+/* Mode 6: --tickbench                                             */
+/*                                                                 */
+/* The raw cost of one simulation step at the 256-tick rate,     */
+/* measured on a generated level with enemies hunting: the       */
+/* input pattern is a pure function of the tick count (walk in   */
+/* a slow circle, fire whenever the cooldown allows), so the     */
+/* run is deterministic in everything but the wall clock it      */
+/* reports. No rendering happens here.                           */
+/* ---------------------------------------------------------------- */
+
+static void tickbench_event(void *ctx, int ev, int a, int b)
+{
+    (void)ctx; (void)ev; (void)a; (void)b; /* counted elsewhere */
+}
+
+static int run_tickbench(const char *wadpath, const char *seedstr,
+                         const char *secstr)
+{
+    wadfile wad;
+    game_t g;
+    uint64_t seed;
+    char *end = NULL;
+    long total, t;
+    double seconds = 60.0, elapsed;
+    struct timespec t0, t1;
+
+    seed = strtoull(seedstr, &end, 0);
+    if (end == seedstr || *end != 0) {
+        fprintf(stderr, "tickbench: bad seed %s\n", seedstr);
+        return 2;
+    }
+    if (secstr) {
+        seconds = atof(secstr);
+        if (seconds <= 0.0 || seconds > 3600.0) {
+            fprintf(stderr, "tickbench: seconds must be in (0, 3600]\n");
+            return 2;
+        }
+    }
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "tickbench: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    if (game_init_chain(&g, seed, tickbench_event, NULL) != 0) {
+        fprintf(stderr, "tickbench: could not generate level 1\n");
+        wad_free(&wad);
+        return 1;
+    }
+    total = (long)(seconds * GAME_TICK_RATE + 0.5);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (t = 0; t < total; t++) {
+        double ang = (double)(t % GAME_TICK_RATE) *
+                     (2.0 * M_PI / GAME_TICK_RATE);
+        double vx, vy;
+        g.pl.angle = ang;
+        vx = cos(ang) * 3.2;
+        vy = sin(ang) * 3.2;
+        if (t % GAME_WEAPON_COOLDOWN == 0) game_fire(&g);
+        game_tick(&g, vx, vy);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    elapsed = (double)(t1.tv_sec - t0.tv_sec) +
+              (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("tickbench seed=%llu ticks=%ld wall=%.3fs ticks_per_sec=%.0f us_per_tick=%.3f levels=%d deaths=%d\n",
+           (unsigned long long)seed, total, elapsed,
+           elapsed > 0 ? total / elapsed : 0.0,
+           elapsed > 0 ? elapsed * 1e6 / (double)total : 0.0,
+           g.level_no, g.deaths);
+    game_free(&g);
+    wad_free(&wad);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Mode 7: --statictest                                            */
+/*                                                                 */
+/* The flicker regression check (the comfort gate, Dec 4 2026).  */
+/* JD played the fix-round build with an id WAD and hit a        */
+/* flicker strong enough to hurt. The doctrine: isolate by       */
+/* areas, then instrument. This mode instruments the CONTENT     */
+/* side of the renderer, both renderers:                         */
+/*   1. same state rendered twice must be byte-identical         */
+/*      (renderer determinism: no time-based anything);          */
+/*   2. a static scene (zero input, nothing in the level that    */
+/*      can move) rendered again after 256 ticks must still be   */
+/*      byte-identical: any delta on a static scene convicts     */
+/*      the renderer of generating its own flicker;              */
+/*   3. a quarter-degree camera turn reports how many pixels     */
+/*      change and by how much: the COLORMAP band transition     */
+/*      profile (shading quantization shimmer, characterized,    */
+/*      not gated: the bands are Doom's own).                    */
+/* The PRESENT side (how a front end puts frames on the glass)   */
+/* cannot be exercised headlessly; it is covered by the Win32    */
+/* back-buffer present and the 30 fps render clock, and by       */
+/* Sunday's workstation run with the id WAD. Use an enemy-free   */
+/* level (levels/level1_noenemy.txt): with nothing able to       */
+/* move, checks 1 and 2 are exact.                               */
+/* ---------------------------------------------------------------- */
+
+typedef struct { int events; } static_ctx_t;
+
+static void static_event(void *ctx, int ev, int a, int b)
+{
+    static_ctx_t *c = (static_ctx_t *)ctx;
+    (void)ev; (void)a; (void)b;
+    c->events++;
+}
+
+/* Count pixels differing between two frames, and the largest
+   single-channel delta. */
+static void img_diff_stats(const image *a, const image *b,
+                           long *pixels, int *maxdelta)
+{
+    long n = 0;
+    int md = 0, i, total = a->w * a->h;
+    for (i = 0; i < total; i++) {
+        int d0 = abs(a->rgb[3 * i] - b->rgb[3 * i]);
+        int d1 = abs(a->rgb[3 * i + 1] - b->rgb[3 * i + 1]);
+        int d2 = abs(a->rgb[3 * i + 2] - b->rgb[3 * i + 2]);
+        int m = d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2);
+        if (m > 0) n++;
+        if (m > md) md = m;
+    }
+    *pixels = n;
+    *maxdelta = md;
+}
+
+static int run_statictest(const char *wadpath, const char *levelpath)
+{
+    wadfile wad;
+    level lv;
+    int mode, fail = 0;
+
+    if (wad_load(wadpath, &wad) != 0) {
+        fprintf(stderr, "statictest: cannot load WAD %s\n", wadpath);
+        return 1;
+    }
+    if (level_load(levelpath, &lv) != 0) {
+        wad_free(&wad);
+        return 1;
+    }
+    for (mode = 0; mode < 2; mode++) {
+        game_t g;
+        scene_t sc;
+        scene3d *sc3 = NULL;
+        drive_ctx dc;
+        static_ctx_t ctx;
+        image *fa = img_new(640, 400);
+        image *fb2 = img_new(640, 400);
+        long px;
+        int md, t;
+        const char *rname = mode ? "3D" : "DDA";
+
+        ctx.events = 0;
+        if (!fa || !fb2 ||
+            game_init_fixed(&g, &lv, static_event, &ctx) != 0) {
+            fprintf(stderr, "statictest: init failed\n");
+            img_free(fa);
+            img_free(fb2);
+            level_free(&lv);
+            wad_free(&wad);
+            return 1;
+        }
+        if (scene_build(&wad, &g.lv, &sc) != 0) {
+            fprintf(stderr, "statictest: scene build failed\n");
+            game_free(&g);
+            img_free(fa);
+            img_free(fb2);
+            level_free(&lv);
+            wad_free(&wad);
+            return 1;
+        }
+        if (mode) sc3 = scene3d_build(&g.lv, &wad);
+        memset(&dc, 0, sizeof(dc));
+        dc.g = &g;
+        dc.wad = &wad;
+        dc.sc = &sc;
+        dc.sc3 = sc3;
+        dc.use3d = mode;
+        dc.fb = fa;
+
+        /* 1: same state, rendered twice */
+        render_view(&dc);
+        dc.fb = fb2;
+        render_view(&dc);
+        img_diff_stats(fa, fb2, &px, &md);
+        printf("statictest renderer=%s same-state: %s (%ld px differ, max delta %d)\n",
+               rname, px == 0 ? "PASS" : "FAIL", px, md);
+        if (px != 0) fail = 1;
+
+        /* 2: 256 ticks of zero input, render again. The
+           counter starts here, after init: game_init_fixed
+           itself reports EV_LEVEL_START, which is not the
+           scene moving. */
+        ctx.events = 0;
+        for (t = 0; t < GAME_TICK_RATE; t++)
+            game_tick(&g, 0.0, 0.0);
+        dc.fb = fb2;
+        render_view(&dc);
+        img_diff_stats(fa, fb2, &px, &md);
+        printf("statictest renderer=%s static-256-ticks: events=%d %s (%ld px differ, max delta %d)\n",
+               rname, ctx.events,
+               ctx.events == 0 ? (px == 0 ? "PASS" : "FAIL")
+                               : "NOT-APPLICABLE (the scene moved)",
+               px, md);
+        if (ctx.events == 0 && px != 0) fail = 1;
+
+        /* 3: a quarter-degree turn: the band transition profile */
+        g.pl.angle += 0.25 * M_PI / 180.0;
+        render_view(&dc);
+        img_diff_stats(fa, fb2, &px, &md);
+        printf("statictest renderer=%s micro-rotate-0.25deg: %ld px changed (%.1f%% of frame), max delta %d\n",
+               rname, px, 100.0 * (double)px / (640.0 * 400.0), md);
+
+        scene3d_free(sc3);
+        scene_free(&sc);
+        game_free(&g);
+        img_free(fa);
+        img_free(fb2);
+    }
+    level_free(&lv);
+    wad_free(&wad);
+    printf("statictest: %s\n", fail ? "FAIL" : "PASS");
+    return fail ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
+    /* Renderer flags are stripped before the modes parse
+       their positional arguments, so a flag may sit anywhere
+       on the line. The filtered list lives on the stack: the
+       modes return straight out of main, and a heap copy
+       leaked on every one of those paths (ASan caught it). */
+    static char *args_buf[512];
+    char **args = args_buf;
+    int n = 0, i;
+    if (argc > 512) {
+        fprintf(stderr, "headless: too many arguments\n");
+        return 2;
+    }
+    args[n++] = argv[0];
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--3d") == 0) { g_use3d = 1; continue; }
+        if (strcmp(argv[i], "--raycast") == 0) { g_use3d = 0; continue; }
+        args[n++] = argv[i];
+    }
+    argc = n;
+    argv = args;
+
     if (argc >= 2 && strcmp(argv[1], "--solve") == 0) {
         if (argc < 5) {
             fprintf(stderr, "usage: headless --solve <wad> <seed> <nlevels> [outdir]\n");
@@ -1306,6 +1680,21 @@ int main(int argc, char **argv)
             return 2;
         }
         return run_combattest(argv[2], argv[3]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--tickbench") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --tickbench <wad> <seed> [seconds]\n");
+            return 2;
+        }
+        return run_tickbench(argv[2], argv[3],
+                             argc >= 5 ? argv[4] : NULL);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--statictest") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "usage: headless --statictest <wad> <level>\n");
+            return 2;
+        }
+        return run_statictest(argv[2], argv[3]);
     }
     return run_script(argc, argv);
 }

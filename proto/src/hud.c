@@ -1,5 +1,6 @@
 /* hud.c: see hud.h. Pure framebuffer drawing; no platform
-   code, no dependencies beyond the image and game types. */
+   code, no dependencies beyond the image, game and WAD
+   types. */
 #include <stdio.h>
 #include <string.h>
 #include "hud.h"
@@ -25,14 +26,22 @@ static const glyph_t GLYPHS[] = {
     { '4', { 5, 5, 7, 1, 1 } }, { '5', { 7, 4, 7, 1, 7 } },
     { '6', { 7, 4, 7, 5, 7 } }, { '7', { 7, 1, 2, 2, 2 } },
     { '8', { 7, 5, 7, 5, 7 } }, { '9', { 7, 5, 7, 1, 7 } },
-    { 'A', { 2, 5, 7, 5, 5 } }, { 'D', { 6, 5, 5, 5, 6 } },
-    { 'E', { 7, 4, 7, 4, 7 } }, { 'H', { 5, 5, 7, 5, 5 } },
+    { 'A', { 2, 5, 7, 5, 5 } }, { 'B', { 6, 5, 6, 5, 6 } },
+    { 'C', { 7, 4, 4, 4, 7 } }, { 'D', { 6, 5, 5, 5, 6 } },
+    { 'E', { 7, 4, 7, 4, 7 } }, { 'F', { 7, 4, 6, 4, 4 } },
+    { 'G', { 7, 4, 5, 5, 7 } }, { 'H', { 5, 5, 7, 5, 5 } },
+    { 'I', { 7, 2, 2, 2, 7 } }, { 'J', { 1, 1, 1, 5, 7 } },
     { 'K', { 5, 5, 6, 5, 5 } }, { 'L', { 4, 4, 4, 4, 7 } },
-    { 'M', { 5, 7, 5, 5, 5 } }, { 'O', { 7, 5, 5, 5, 7 } },
-    { 'P', { 7, 5, 7, 4, 4 } }, { 'R', { 7, 5, 6, 5, 5 } },
+    { 'M', { 5, 7, 5, 5, 5 } }, { 'N', { 5, 7, 7, 5, 5 } },
+    { 'O', { 7, 5, 5, 5, 7 } }, { 'P', { 7, 5, 7, 4, 4 } },
+    { 'Q', { 7, 5, 5, 7, 1 } }, { 'R', { 7, 5, 6, 5, 5 } },
     { 'S', { 7, 4, 7, 1, 7 } }, { 'T', { 7, 2, 2, 2, 2 } },
-    { 'V', { 5, 5, 5, 5, 2 } }, { 'Y', { 5, 5, 2, 2, 2 } },
-    { ':', { 0, 2, 0, 2, 0 } }, { ' ', { 0, 0, 0, 0, 0 } }
+    { 'U', { 5, 5, 5, 5, 7 } }, { 'V', { 5, 5, 5, 5, 2 } },
+    { 'W', { 5, 5, 5, 7, 5 } }, { 'X', { 5, 5, 2, 5, 5 } },
+    { 'Y', { 5, 5, 2, 2, 2 } }, { 'Z', { 7, 1, 2, 4, 7 } },
+    { ':', { 0, 2, 0, 2, 0 } }, { '.', { 0, 0, 0, 0, 2 } },
+    { '-', { 0, 0, 7, 0, 0 } }, { '/', { 1, 1, 2, 4, 4 } },
+    { '+', { 0, 2, 7, 2, 0 } }, { ' ', { 0, 0, 0, 0, 0 } }
 };
 
 #define HUD_SCALE 2
@@ -65,11 +74,184 @@ static void fb_text(image *fb, int x, int y, const char *s,
     fb_text_s(fb, x, y, s, HUD_SCALE, r, g, b);
 }
 
-/* Two rows in a 26 px bar. Row 1: health bar and number, ammo,
-   armor, key. Row 2: level and deaths. */
-void hud_draw(image *fb, const game_t *g)
+/* Draw one WAD picture at an integer scale, palette indices
+   through PLAYPAL unshaded (light level 0), alpha tested.
+   This is how the classic status bar art is drawn: raw, at
+   the light it was authored in. */
+static void fb_pic(image *fb, const wadfile *wad, const doom_pic *pic,
+                   int x0, int y0, int scale)
 {
-    char buf[32];
+    int x, y;
+    for (y = 0; y < pic->h * scale; y++) {
+        int sy = y0 + y;
+        int ty;
+        if (sy < 0 || sy >= fb->h) continue;
+        ty = y / scale;
+        for (x = 0; x < pic->w * scale; x++) {
+            int sx = x0 + x;
+            int tx;
+            unsigned char c, rgb[3];
+            if (sx < 0 || sx >= fb->w) continue;
+            tx = x / scale;
+            if (!pic->alpha[ty * pic->w + tx]) continue;
+            c = pic->idx[ty * pic->w + tx];
+            wad_shade(wad, 0, c, rgb);
+            img_put(fb, sx, sy, rgb[0], rgb[1], rgb[2]);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- */
+/* The ST* art                                                     */
+/* ---------------------------------------------------------------- */
+
+int hud_art_load(const wadfile *wad, hud_art_t *art)
+{
+    char name[32];
+    int band, dir, d;
+    memset(art, 0, sizeof(*art));
+    if (wad_decode_picture(wad, "STBAR", &art->bar) != 0)
+        return -1; /* no bar, no status bar */
+    for (d = 0; d < 10; d++) {
+        snprintf(name, sizeof(name), "STTNUM%d", d);
+        art->has_digit[d] =
+            wad_decode_picture(wad, name, &art->digit[d]) == 0;
+        if (!art->has_digit[d]) return -1;
+    }
+    art->has_prcnt = wad_decode_picture(wad, "STTPRCNT", &art->prcnt) == 0;
+    art->has_keyicon = wad_decode_picture(wad, "STKEYS0", &art->keyicon) == 0;
+    art->has_face_kill =
+        wad_decode_picture(wad, "STFKILL0", &art->face_kill) == 0;
+    for (band = 0; band < 5; band++)
+        for (dir = 0; dir < 3; dir++) {
+            snprintf(name, sizeof(name), "STFST%d%d", band, dir);
+            art->has_face[band][dir] =
+                wad_decode_picture(wad, name, &art->face[band][dir]) == 0;
+        }
+    art->ok = 1;
+    return 0;
+}
+
+void hud_art_free(hud_art_t *art)
+{
+    int band, dir, d;
+    doom_pic_free(&art->bar);
+    doom_pic_free(&art->face_kill);
+    doom_pic_free(&art->prcnt);
+    doom_pic_free(&art->keyicon);
+    for (d = 0; d < 10; d++)
+        if (art->has_digit[d]) doom_pic_free(&art->digit[d]);
+    for (band = 0; band < 5; band++)
+        for (dir = 0; dir < 3; dir++)
+            if (art->has_face[band][dir])
+                doom_pic_free(&art->face[band][dir]);
+    memset(art, 0, sizeof(*art));
+}
+
+int hud_bar_height(const hud_art_t *art)
+{
+    return (art && art->ok) ? 64 : 26;
+}
+
+/* One tall red number, right-aligned so its last digit ends
+   at right_x. With percent != 0 the percent sign follows the
+   digits, ending at right_x. Digits are the WAD's 13x16
+   STTNUM pics at 2x: 26 px each, 28 px advance. */
+static void draw_tall(image *fb, const wadfile *wad,
+                      const hud_art_t *art, int value,
+                      int right_x, int y, int percent)
+{
+    char buf[16];
+    int n, i, end = right_x;
+    if (value < 0) value = 0;
+    snprintf(buf, sizeof(buf), "%d", value);
+    n = (int)strlen(buf);
+    if (percent && art->has_prcnt) {
+        fb_pic(fb, wad, &art->prcnt, right_x - 26, y, 2);
+        end = right_x - 30;
+    }
+    for (i = n - 1; i >= 0; i--) {
+        int d = buf[i] - '0';
+        end -= 26;
+        if (d >= 0 && d <= 9 && art->has_digit[d])
+            fb_pic(fb, wad, &art->digit[d], end, y, 2);
+        end -= 2;
+    }
+}
+
+/* The status bar: STBAR across the bottom at 2x (the classic
+   bar is 320x32 at 320x200; our frame is 640x400), the face
+   in the center, tall red AMMO at the left, HEALTH and
+   ARMOR flanking the face and the right edge, the key icon
+   when held, level and deaths in small print, and the build
+   stamp along the bar's bottom edge. */
+static void hud_draw_bar(image *fb, const game_t *g,
+                         const wadfile *wad, const hud_art_t *art,
+                         int grimace, unsigned long anim,
+                         const char *stamp)
+{
+    int W = fb->w, H = fb->h;
+    int top = H - 64;
+    int band, phase, dir;
+    const doom_pic *face = NULL;
+    char buf[40];
+    int x;
+
+    /* bar background, tiled if the frame is wider than 640 */
+    for (x = 0; x < W; x += 640)
+        fb_pic(fb, wad, &art->bar, x, top, 2);
+
+    /* the face: five health bands, bloodier as health falls
+       (Doom's own thresholds), a glance cycle on the frame
+       counter (front, left, front, right, about 0.2 s per
+       phase at 30 fps), and the grimace while a recent hit
+       is still fresh. The direction a hit came FROM is not
+       shown: the game reports damage without a direction,
+       and inventing one would be a lie in the HUD. */
+    band = g->health >= 80 ? 0 : g->health >= 60 ? 1 :
+           g->health >= 40 ? 2 : g->health >= 20 ? 3 : 4;
+    phase = (int)((anim / 6) % 4);
+    dir = phase == 1 ? 1 : phase == 3 ? 2 : 0;
+    if (grimace && art->has_face_kill)
+        face = &art->face_kill;
+    else if (art->has_face[band][dir])
+        face = &art->face[band][dir];
+    else if (art->has_face[band][0])
+        face = &art->face[band][0];
+    if (face) fb_pic(fb, wad, face, W / 2 - 24, top + 3, 2);
+
+    /* tall red numbers: AMMO left, HEALTH left of the face,
+       ARMOR at the right (the classic field order) */
+    draw_tall(fb, wad, art, g->ammo, 150, top + 14, 0);
+    draw_tall(fb, wad, art, g->health, 288, top + 14, 1);
+    draw_tall(fb, wad, art, g->armor, W - 8, top + 14, 1);
+
+    /* the key, in the panel right of the face, when held */
+    if (g->has_key && art->has_keyicon)
+        fb_pic(fb, wad, &art->keyicon, 428, top + 8, 2);
+
+    /* small print: level and deaths */
+    snprintf(buf, sizeof(buf), "LV %d", g->level_no);
+    fb_text_s(fb, 428, top + 26, buf, 1, 170, 170, 170);
+    snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
+    fb_text_s(fb, 428, top + 36, buf, 1, 170, 170, 170);
+
+    /* the build stamp, along the bar's bottom edge */
+    if (stamp) {
+        fb_text_s(fb, 7, H - 8, stamp, 1, 16, 16, 16);
+        fb_text_s(fb, 6, H - 9, stamp, 1, 165, 160, 148);
+    }
+}
+
+/* The fallback bar (a WAD with no ST* art): two rows in a
+   26 px strip, as the HUD was before the status bar. Row 1:
+   health bar and number, ammo, armor, key. Row 2: level and
+   deaths. The build stamp goes to the screen's top-left
+   corner instead. */
+static void hud_draw_fallback(image *fb, const game_t *g,
+                              const char *stamp)
+{
+    char buf[48];
     unsigned char hr, hg, hb;
     int W = fb->w, H = fb->h;
     /* bar background */
@@ -103,6 +285,21 @@ void hud_draw(image *fb, const game_t *g)
     fb_text(fb, 8, H - 12, buf, 230, 230, 230);
     snprintf(buf, sizeof(buf), "DEATHS %d", g->deaths);
     fb_text(fb, 120, H - 12, buf, 230, 230, 230);
+    /* the build stamp, top-left corner */
+    if (stamp) {
+        fb_text_s(fb, 7, 6, stamp, 1, 16, 16, 16);
+        fb_text_s(fb, 6, 5, stamp, 1, 200, 198, 188);
+    }
+}
+
+void hud_draw(image *fb, const game_t *g, const wadfile *wad,
+              const hud_art_t *art, int grimace,
+              unsigned long anim, const char *stamp)
+{
+    if (art && art->ok)
+        hud_draw_bar(fb, g, wad, art, grimace, anim, stamp);
+    else
+        hud_draw_fallback(fb, g, stamp);
 }
 
 /* "LEVEL N" across the upper view, on a dark plate. Drawn by

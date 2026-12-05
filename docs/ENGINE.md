@@ -553,7 +553,19 @@ zombieman).
 
 ### The renderer
 
-The textured renderer is the same DDA discipline as the
+Two renderers share the game, behind one seam. The default
+is the true-3D polygon renderer (`src/render3d.c`): textured
+quads, perspective-correct, a per-pixel depth buffer,
+textured floor and ceiling flats, yaw and pitch freelook,
+and billboards drawn from the game's live entities. The DDA
+raycaster below stays selectable (`--raycast` in every front
+end) for A/B comparison and takes any level the 3D scene
+cannot serve. The exit is a teleporter pad in both: the
+WAD's GATE flat on the exit cell's floor, the 3D renderer's
+raised on a low rim, the raycaster's floor-cast with the
+sprites' depth test.
+
+The raycaster itself is the same DDA discipline as the
 character raycaster, extended:
 
 - One ray per screen column; the exact wall hit position gives
@@ -582,8 +594,9 @@ step per substep is about 0.013 cells).
 ### The gameplay loop
 
 On top of movement sits the game (`src/game.c`), advancing in
-fixed steps of 1/60 s. No wall clock and no randomness anywhere
-in the loop; all timing is in ticks.
+fixed steps of 1/256 s (256 ticks per second). No wall clock and no randomness anywhere
+in the loop; all timing is in ticks, and every tick-counted
+constant is derived from a duration in seconds.
 
 - Walking onto the key cell picks up the key. A locked door
   blocks movement until then; with the key, moving into the
@@ -595,11 +608,15 @@ in the loop; all timing is in ticks.
   actually heal (at full health the player walks past and
   leaves it, the classic rule).
 - Enemies are static sprites, but contact (centers within 0.5
-  cells) deals 10 damage, with a per-enemy cooldown of 60
+  cells) deals 10 damage, with a per-enemy cooldown of 256
   ticks: one hit per second from the same enemy, exactly.
 - Death restores health to 100, resets the current level to
   its pristine state, and is counted.
-- Stepping onto the exit completes the level. In seed mode
+- The exit completes the level when the player's position
+  comes within 0.30 cells of the exit cell's center: the
+  teleporter pad is a place to stand on, not a tripwire at
+  its edge, so entering the cell (center still 0.5 away) or
+  grazing its corner (about 0.71 away) does not fire it. In seed mode
   (`doom_win <wad> --seed N`, or `doom_x11`) the game
   generates the next level from the next generator index,
   through the same genlib core and stream discipline as the
@@ -637,12 +654,21 @@ the loop, on the same fixed ticks and the same determinism:
   never waits on the generator. Production stays synchronous
   and deterministic; only its timing moved.
 
-The interactive front ends run the game under a fixed-step
-accumulator (the game only ever sees 1/60 s ticks, however the
-frames arrive) and draw a HUD into the framebuffer: health bar
-and number, ammo, armor, key indicator, level number, death
-count, all in a tiny built-in 3x5 glyph font. Game events
-print to stdout in a canonical format.
+The interactive front ends run the game on the Timing
+Handshake pattern: input is sampled at the beginning of the
+main loop and again at the end of it, and latched; the sim
+consumes only the latch in fixed 1/256 s ticks from an
+accumulator, however the frames arrive; and the renderer
+samples the latest committed sim state at 30 fps on its own
+clock, never feeding back into the sim. The HUD is Doom's
+classic status bar drawn from the WAD's own ST* lumps: the
+hero's face (bloodier as health falls, grimacing on a fresh
+hit), tall red numerals for health, armor and ammo, the key
+icon, level and deaths in small print, and a build stamp
+along the bar's bottom edge naming the game, the renderer,
+the sim rate and the build. A WAD without the ST* lumps
+falls back to a drawn bar in a built-in 3x5 glyph font.
+Game events print to stdout in a canonical format.
 
 The headless front end can also play: `--solve` chains
 generated levels from a seed, driving the player along BFS

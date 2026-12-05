@@ -1,16 +1,73 @@
 /* hud.h: the heads-up display, shared by every interactive
-   front end (Win32 and X11). Drawn into the software
-   framebuffer with a tiny built-in 3x5 glyph font (source
-   data, no font assets): health bar and number, ammo, armor,
-   key indicator, level number, death count. */
+   front end (Win32 and X11). Two forms:
+ *
+ * The status bar (the requirement): a strip across the
+ * bottom of the screen in the WAD's own texture language,
+ * modeled on Doom's classic status bar. The bar background,
+ * the tall red digits, the percent sign, the key icon and
+ * the hero's face all come from the WAD's ST* lumps (STBAR,
+ * STTNUM, STTPRCNT, STKEYS, STFST and friends; Freedoom
+ * ships the full set). The face sits in the center: it
+ * bloodies through five health bands as health falls,
+ * glances left and right on a fixed cycle, and grimaces
+ * (STFKILL0) just after the player takes damage. Big red
+ * numerals for AMMO, HEALTH and ARMOR, the key icon when
+ * the key is held, small print for level and deaths, and
+ * the build stamp along the bar's bottom edge.
+ *
+ * The fallback (when a WAD carries no ST* art): the older
+ * drawn bar, flat colors and the built-in glyph font, with
+ * the build stamp in the screen's top-left corner instead.
+ *
+ * Presentation only: the headless front ends never draw the
+ * HUD, and nothing here reaches the event log. */
 #ifndef DOOM_HUD_H
 #define DOOM_HUD_H
 
 #include "img.h"
 #include "game.h"
+#include "wad.h"
 
-/* Draw the HUD as a bar across the bottom of fb. */
-void hud_draw(image *fb, const game_t *g);
+/* The decoded ST* art for one WAD. Loaded once by the front
+   ends at startup; the level never changes it. */
+typedef struct {
+    doom_pic bar;          /* STBAR: the bar background */
+    doom_pic face[5][3];   /* STFST<band><dir>: band = health
+                              (0 healthiest), dir = 0 front,
+                              1 left glance, 2 right glance */
+    int has_face[5][3];
+    doom_pic face_kill;    /* STFKILL0: the damage grimace */
+    int has_face_kill;
+    doom_pic digit[10];    /* STTNUM0..9: tall red digits */
+    int has_digit[10];
+    doom_pic prcnt;        /* STTPRCNT */
+    int has_prcnt;
+    doom_pic keyicon;      /* STKEYS0: the blue keycard */
+    int has_keyicon;
+    int ok;                /* bar and digits decoded: the
+                              status bar can be drawn */
+} hud_art_t;
+
+/* Decode the ST* art from a WAD. Returns 0 when the status
+   bar can be drawn (art->ok set); a WAD without the lumps
+   leaves art->ok clear and hud_draw falls back. */
+int hud_art_load(const wadfile *wad, hud_art_t *art);
+void hud_art_free(hud_art_t *art);
+
+/* Height of the bar hud_draw will paint, in framebuffer
+   pixels: the front ends rest the weapon view model on top
+   of it, the way the classic view sits above its bar. */
+int hud_bar_height(const hud_art_t *art);
+
+/* Draw the HUD into fb. grimace != 0 shows the damage face
+   while it lasts (the front ends hold it for a few frames
+   after EV_DAMAGE). anim is the front end's rendered-frame
+   counter and drives the face's glance cycle. stamp is the
+   build identification line (game, renderer, sim rate,
+   build), or NULL. */
+void hud_draw(image *fb, const game_t *g, const wadfile *wad,
+              const hud_art_t *art, int grimace,
+              unsigned long anim, const char *stamp);
 
 /* Draw the "LEVEL N" banner. Presentation only; the
    interactive front ends show it briefly at each level
